@@ -5,7 +5,7 @@ import asyncio
 import json
 import logging
 import threading
-from datetime import UTC, date, datetime, timezone
+from datetime import UTC, date, datetime, timedelta
 from functools import reduce
 from pathlib import Path
 from typing import Any
@@ -294,7 +294,8 @@ async def fetch_and_ingest(
         if target_date is not None and target_date != cn_today():
             raise ValueError('当前板块归属快照不支持历史回填')
         from app.services.ext_presets import fetch_preset
-        return await fetch_preset(config.id, Path(data_dir)), day.isoformat()
+        n = await fetch_preset(config.id, Path(data_dir), keep_strategy_cache=keep_strategy_cache)
+        return n, day.isoformat()
     rows = await fetch_rows_for_date(config, day)
     if not rows:
         raise ValueError("提取到的行数为 0")
@@ -477,10 +478,7 @@ class PullScheduler:
         active_ids: set[str] = set()
         enabled_configs: list[ExtConfig] = []
 
-        from app.services.ext_presets import is_managed_preset_pull
         for config in configs:
-            if is_managed_preset_pull(config):
-                continue  # Managed full snapshots are refreshed explicitly, never via generic URL scheduling.
             if not config.pull or not config.pull.enabled or not config.pull.url:
                 continue
             active_ids.add(config.id)
@@ -525,7 +523,7 @@ class PullScheduler:
 
                 # 时间窗口检查: 不在窗口内则跳过本次拉取
                 if not _in_time_window(pull.time_window_start, pull.time_window_end):
-                    fresh.pull.last_run = datetime.now(timezone.utc).isoformat()
+                    fresh.pull.last_run = datetime.now(UTC).isoformat()
                     fresh.pull.last_status = "skipped"
                     fresh.pull.last_message = "不在拉取时间窗口内"
                     store.upsert(fresh, keep_strategy_cache=True)
@@ -535,38 +533,33 @@ class PullScheduler:
                     continue
 
                 # 先执行一次 (启用即拉取, 让用户立刻看到生效)
+                rows = None
                 try:
                     # 例行定时刷新: 不清策略结果缓存 (见 invalidate_ext_caches),
                     # 否则策略页每轮拉取后整页空白, 直到下次全量重算完成。
-                    n, d = await fetch_and_ingest(
+                    rows, day = await fetch_and_ingest(
                         fresh, self._data_dir, keep_strategy_cache=True
                     )
-                    fresh.pull.last_run = datetime.now(timezone.utc).isoformat()
-                    fresh.pull.last_status = "success"
-                    fresh.pull.last_message = f"{n} rows @ {d}"
-                    fresh.pull.last_rows = n
-                    store.upsert(fresh, keep_strategy_cache=True)
-                    logger.info("PullScheduler: %s success, %d rows", config.id, n)
+                    status, message = "success", f"{rows} rows @ {day}"
+                    logger.info("PullScheduler: %s success, %d rows", config.id, rows)
                 except Exception as e:
-                    fresh2 = store.get(config.id)
-                    if fresh2 and fresh2.pull:
-                        fresh2.pull.last_run = datetime.now(timezone.utc).isoformat()
-                        fresh2.pull.last_status = "error"
-                        fresh2.pull.last_message = str(e)[:200]
-                        store.upsert(fresh2, keep_strategy_cache=True)
+                    status, message = "error", str(e)[:200]
                     logger.warning("PullScheduler: %s error: %s", config.id, e)
 
-                # 间隔取自最新配置 (每次重新读取, 修复改间隔不生效)
-                interval = max(pull.schedule_minutes * 60, 60)  # 至少 60s
-                # 预告下次运行时间, 供前端展示
-                next_dt = datetime.now(UTC).timestamp() + interval
+                # 拉取期间用户可能修改周期、关闭任务或删除配置。
                 latest = store.get(config.id)
-                if latest and latest.pull:
-                    latest.pull.next_run = datetime.fromtimestamp(
-                        next_dt, tz=UTC
-                    ).isoformat()
-                    store.upsert(latest, keep_strategy_cache=True)
-
+                if not latest or not latest.pull or not latest.pull.enabled:
+                    break
+                interval = max(latest.pull.schedule_minutes * 60, 60)
+                now = datetime.now(UTC)
+                if latest.pull.url == pull.url:
+                    latest.pull.last_run = now.isoformat()
+                    latest.pull.last_status = status
+                    latest.pull.last_message = message
+                    if rows is not None:
+                        latest.pull.last_rows = rows
+                latest.pull.next_run = (now + timedelta(seconds=interval)).isoformat()
+                store.upsert(latest, keep_strategy_cache=True)
                 await asyncio.sleep(interval)
                 if not self._running:
                     break

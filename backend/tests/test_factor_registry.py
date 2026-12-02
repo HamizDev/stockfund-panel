@@ -1,6 +1,6 @@
 """因子注册表 (L-REG) P1 收口快照测试。
 
-黄金数据为收口前 factor.py / scoring.py 的字面量副本。
+黄金数据为因子注册表的独立字面快照。
 任何目录漂移 (id/label/group/desc/顺序/依赖/预热) 都必须在改动前更新这里的黄金数据,
 保证历史候选方案引用的因子 id 与挖掘调度顺序 (FACTOR_COLUMNS[:48]) 不受影响。
 """
@@ -99,7 +99,13 @@ GOLDEN_COLUMNS: list[dict] = [
     {"id": "position_240d", "label": "一年价格位置", "group": "价格位置", "desc": "收盘价在近240个交易日最低价到最高价之间的位置 (0~1)"},
     {"id": "distance_to_high_240d", "label": "距一年高点", "group": "价格位置", "desc": "收盘价 / 240日最高收盘价 - 1, 接近0代表贴近一年新高"},
     {"id": "kdj_kd_diff", "label": "KDJ K-D差", "group": "趋势", "desc": "KDJ K值 - D值, 正值代表快线在慢线上方"},
+    # 2026-10-16 ADX addition; append without changing existing factors or mining order.
+    {"id": "adx_14", "label": "ADX(14)趋势强度", "group": "趋势", "desc": "Wilder平滑+SMA种子, 28根连续有效日K预热; 只表示趋势强度, 不表示涨跌方向"},
+    {"id": "adx_plus_di_14", "label": "ADX +DI(14)", "group": "趋势", "desc": "正向动向/真实波幅的Wilder平滑比值*100, 15根连续有效日K预热"},
+    {"id": "adx_minus_di_14", "label": "ADX -DI(14)", "group": "趋势", "desc": "负向动向/真实波幅的Wilder平滑比值*100, 15根连续有效日K预热"},
 ]
+
+BUILTIN_FACTOR_COUNT = 80
 
 GOLDEN_VIRTUAL_DEPS: dict[str, frozenset[str]] = {
     **{
@@ -230,14 +236,35 @@ def test_scoring_warmup_snapshot() -> None:
 
 def test_catalog_counts_and_kinds() -> None:
     specs = all_factors()
-    assert len(specs) == 77
-    assert len({spec.id for spec in specs}) == 77  # id 唯一
+    assert len(GOLDEN_COLUMNS) == BUILTIN_FACTOR_COUNT
+    assert len(specs) == BUILTIN_FACTOR_COUNT
+    assert len({spec.id for spec in specs}) == BUILTIN_FACTOR_COUNT  # id 唯一
     virtual = [spec for spec in specs if spec.kind == "virtual"]
     assert len(virtual) == 52  # ma/ema 10 + 原有 26 + 扩充批次 16
     financial = [spec for spec in specs if spec.pit]
     assert len(financial) == 7
     assert all(spec.pit_source == "financial_announce" for spec in financial)
     assert all(spec.asset_types == frozenset({"stock"}) for spec in financial)
+
+
+def test_adx_factor_contract() -> None:
+    """ADX 目录含义、原始依赖和连续日K预热期保持明确。"""
+    expected = {
+        "adx_14": ("ADX(14)趋势强度", 28),
+        "adx_plus_di_14": ("ADX +DI(14)", 15),
+        "adx_minus_di_14": ("ADX -DI(14)", 15),
+    }
+    for factor_id, (label, warmup_bars) in expected.items():
+        spec = get_factor(factor_id)
+        assert spec is not None
+        assert spec.label == label
+        assert spec.group == "趋势"
+        assert spec.kind == "base"
+        assert spec.dependencies == frozenset()
+        assert spec.warmup_bars == warmup_bars
+        assert spec.asset_types == frozenset({"stock", "etf"})
+        assert not spec.pit
+    assert "不表示涨跌方向" in get_factor("adx_14").formula_text
 
 
 def test_mining_schedule_order_prefix_unchanged() -> None:
@@ -261,8 +288,8 @@ def test_get_factor_and_dependencies() -> None:
 def test_asset_type_filter() -> None:
     stock = all_factors(asset_type="stock")
     etf = all_factors(asset_type="etf")
-    assert len(stock) == 77
-    assert len(etf) == 70  # 财务 7 项仅股票
+    assert len(stock) == BUILTIN_FACTOR_COUNT
+    assert len(etf) == BUILTIN_FACTOR_COUNT - 7  # 财务 7 项仅股票
 
 
 def test_register_factor_rejects_duplicate() -> None:
@@ -309,7 +336,7 @@ def test_factors_api_contract() -> None:
     assert response.status_code == 200
     payload = response.json()
     factors = payload["factors"]
-    assert len(factors) == 77
+    assert len(factors) == BUILTIN_FACTOR_COUNT
     first = factors[0]
     assert first["id"] == "momentum_5d"
     assert first["kind"] == "base"
@@ -324,12 +351,18 @@ def test_factors_api_contract() -> None:
     mv = next(item for item in factors if item["id"] == "log_float_mv")
     assert mv["kind"] == "virtual"
     assert mv["scale_free"] is False
+    adx = {item["id"]: item for item in factors if item["id"].startswith("adx_")}
+    assert set(adx) == {"adx_14", "adx_plus_di_14", "adx_minus_di_14"}
+    assert adx["adx_14"]["warmup_bars"] == 28
+    assert adx["adx_plus_di_14"]["warmup_bars"] == 15
+    assert adx["adx_minus_di_14"]["warmup_bars"] == 15
+    assert all(item["kind"] == "base" and item["dependencies"] == [] for item in adx.values())
 
 
 def test_factors_api_asset_filter_and_validation() -> None:
     client = _client()
     etf = client.get("/api/factors", params={"asset_type": "etf"}).json()["factors"]
-    assert len(etf) == 70
+    assert len(etf) == BUILTIN_FACTOR_COUNT - 7
     assert all("stock" in item["asset_types"] for item in etf)
     # 非法资产类型 → 422 (fail-closed, 不静默回退全量)
     assert client.get("/api/factors", params={"asset_type": "index"}).status_code == 422

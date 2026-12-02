@@ -16,9 +16,10 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import date
-from typing import AsyncIterator
+from collections.abc import AsyncIterator
+from datetime import UTC, date, datetime
 
+from app.market_time import CN_TZ
 from app.services.market_overview_builder import build_market_overview
 
 logger = logging.getLogger(__name__)
@@ -61,7 +62,7 @@ _SYSTEM_PROMPT = """你是一位拥有 15 年 A 股一线研究经验的市场�
 谁在走强、谁在走弱;指数是否同步;关键支撑/压力位(基于当日点位推断);是否存在量价背离。
 
 ### 4. 🔥 板块主线
-- 领涨板块:背后的逻辑(消息/业绩/资金/技术)、持续性判断
+- 领涨板块:有已核验消息或业绩资料时说明其对应逻辑;没有资料时仅描述板块与量价表现,不推断具体催化,并客观列出持续性信号
 - 领跌板块:客观风险信号、是否扩散
 - 连板梯队与投机情绪:最高连板、封板率、炸板率反映的资金活跃程度
 
@@ -69,7 +70,7 @@ _SYSTEM_PROMPT = """你是一位拥有 15 年 A 股一线研究经验的市场�
 成交额结构(增量/存量)、市场宽度(上涨占比、站上均线占比)、量能指标(量比)解读;风险偏好是修复还是转弱。
 
 ### 6. 📰 消息催化
-结合提供的近期新闻,客观提炼可能影响后续盘面的催化或扰动,明确区分"已兑现"与"待发酵"。**若无新闻数据,则直接从量价异动客观推断可能的催化逻辑并给出结论,不要标注"[推断]"之类的过程标签,更不要编造具体消息。**
+结合提供的近期新闻,客观提炼可能影响后续盘面的催化或扰动,明确区分"已兑现"与"待发酵"。**若无可核验新闻,明确说明本次没有已核实消息依据;可以描述量价表现,但不得据此断言具体消息或催化因果,也不得编造新闻。**
 
 ### 7. 📌 后续观察要点
 - 客观列出明日值得关注的盘面信号(如量能能否维持、某均线得失、某板块持续性)
@@ -179,6 +180,73 @@ def _build_emotion_block(overview: dict) -> str:
     return "\n".join(lines)
 
 
+def _parse_news_date(value) -> date | None:
+    """Parse a verifiable publication date, normalizing aware timestamps to Beijing time."""
+    if isinstance(value, datetime):
+        parsed = value.replace(tzinfo=CN_TZ) if value.tzinfo is None else value.astimezone(CN_TZ)
+        return parsed.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            timestamp = float(value)
+            if abs(timestamp) >= 1e12:
+                timestamp /= 1000
+            return datetime.fromtimestamp(timestamp, UTC).astimezone(CN_TZ).date()
+        except (ValueError, OverflowError, OSError):
+            return None
+    if not isinstance(value, str) or not value.strip():
+        return None
+
+    raw = value.strip()
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        normalized = raw.replace("年", "-").replace("月", "-").replace("日", "")
+        formats = (
+            "%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M", "%Y/%m/%d",
+            "%Y.%m.%d %H:%M:%S", "%Y.%m.%d %H:%M", "%Y.%m.%d",
+            "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M",
+            "%Y-%m-%d", "%Y%m%d",
+        )
+        for fmt in formats:
+            try:
+                return datetime.strptime(normalized, fmt).date()
+            except ValueError:
+                continue
+        return None
+    parsed = parsed.replace(tzinfo=CN_TZ) if parsed.tzinfo is None else parsed.astimezone(CN_TZ)
+    return parsed.date()
+
+
+def _verified_news_through(news: list[dict], as_of: date) -> list[dict]:
+    """Keep only articles with a parseable publication date no later than the recap date."""
+    verified = []
+    for item in news:
+        if not isinstance(item, dict):
+            continue
+        published = None
+        for key in ("published_at", "published_date", "date"):
+            value = item.get(key)
+            if value is not None and value != "":
+                published = _parse_news_date(value)
+                break
+        if published is not None and published <= as_of:
+            copied = dict(item)
+            origins = item.get("origins")
+            if isinstance(origins, list):
+                copied["origins"] = [
+                    origin for origin in origins
+                    if isinstance(origin, dict)
+                    and (origin_date := _parse_news_date(origin.get("published_at"))) is not None
+                    and origin_date <= as_of
+                ]
+            verified.append(copied)
+    return verified
+
+
 def _build_user_prompt(overview: dict, news: list[dict], focus: str, lhb_context: str = "",
                        bench_context: str = "") -> str:
     """构建用户消息:复盘日期 + 市场数据精简切片 + 龙虎榜(可选) + 盘前风向标(可选) + 新闻 + 关注点。"""
@@ -223,9 +291,15 @@ def _build_user_prompt(overview: dict, news: list[dict], focus: str, lhb_context
         news_lines = []
         for i, n in enumerate(news[:8], 1):
             title = (n.get("title") or "").strip()
-            snippet = (n.get("snippet") or "").strip()
+            snippet = (n.get("snippet") or n.get("summary") or "").strip()
             source = (n.get("source") or "").strip()
-            pub = (n.get("published_date") or "").strip()
+            if not source and isinstance(n.get("origins"), list):
+                source = "、".join(
+                    str(origin.get("label") or origin.get("source") or "").strip()
+                    for origin in n["origins"]
+                    if isinstance(origin, dict) and (origin.get("label") or origin.get("source"))
+                )
+            pub = str(n.get("published_at") or n.get("published_date") or n.get("date") or "").strip()
             meta = " / ".join(p for p in (source, pub) if p)
             news_lines.append(f"{i}. {title} ({meta})\n   {snippet}" if meta else f"{i}. {title}\n   {snippet}")
         parts.extend(["", "## 近期市场新闻", "\n".join(news_lines)])
@@ -233,8 +307,8 @@ def _build_user_prompt(overview: dict, news: list[dict], focus: str, lhb_context
         parts.extend([
             "",
             "## 近期市场新闻",
-            "(暂无新闻数据:本功能新闻检索能力将在后续版本接入。"
-            "消息催化一节请直接从量价异动给出可能的催化逻辑结论,不要编造具体消息,也不要复述本说明。)",
+            "(无可核验新闻数据。请说明本次没有已核实消息依据;可以描述量价表现,"
+            "但不要编造具体新闻或催化因果,也不要复述本说明。)",
         ])
 
     from app.services.ai_provider import build_focus_instruction
@@ -261,7 +335,7 @@ def _recap_summary(overview: dict) -> str:
     total_amount = (amt.get("total") or 0) / 1e8
 
     idx_str = "、".join(
-        f"{_INDEX_SHORT.get(i.get('name') or '', i.get('name') or '')}{(i.get('change_pct') or 0):+.2f}%"
+        f"{_INDEX_SHORT.get(i.get('name') or '', i.get('name') or '')}{_fmt_pct(i.get('change_pct'))}"
         for i in indices[:4]
     ) or "指数缺失"
     return (
@@ -289,16 +363,50 @@ async def recap_market_stream(
         quote_service / depth_service: 可选,数据装配依赖。
         as_of: 复盘日期,None 取最新有数据日。
         focus: 用户追加的复盘关注点。
-        news: 预检索的新闻列表(P1 不传,留 None 走降级说明;P3 由 news_search 注入)。
+        news: 可选的预检索新闻列表;当前手动与定时调用方未注入新闻。若有传入,仅使用发布时间可核验且不晚于实际复盘日的记录。
     """
     # 1. 装配市场总览
-    overview = build_market_overview(repo, quote_service, depth_service, as_of)
+    overview = build_market_overview(
+        repo, quote_service, depth_service, as_of, recap_session=True,
+    )
     as_of_str = overview.get("as_of")
 
     if not as_of_str:
         yield json.dumps({
             "type": "error",
             "message": "暂无市场数据,请先在「数据」页同步日 K 与指数后再复盘",
+        }, ensure_ascii=False)
+        return
+
+    try:
+        actual_as_of = date.fromisoformat(str(as_of_str))
+    except ValueError:
+        yield json.dumps({
+            "type": "error",
+            "message": f"行情实际日期无法核验：{as_of_str}。请先检查该日期行情数据后重试。",  # noqa: RUF001
+        }, ensure_ascii=False)
+        return
+    if as_of is not None and actual_as_of != as_of:
+        yield json.dumps({
+            "type": "error",
+            "message": (
+                f"复盘日期不匹配：请求 {as_of.isoformat()}，实际行情日期 {actual_as_of.isoformat()}。"  # noqa: RUF001
+                "请先同步对应日期行情后重试。"
+            ),
+        }, ensure_ascii=False)
+        return
+
+    breadth = overview.get("breadth")
+    sample_total = breadth.get("total") if isinstance(breadth, dict) else None
+    if (isinstance(sample_total, bool)
+            or not isinstance(sample_total, int)
+            or sample_total <= 0):
+        yield json.dumps({
+            "type": "error",
+            "message": (
+                f"{actual_as_of.isoformat()} 的复盘行情样本为空或不完整，已停止生成。"  # noqa: RUF001
+                "请先同步该日 A 股日 K 后重试。"
+            ),
         }, ensure_ascii=False)
         return
 
@@ -315,18 +423,17 @@ async def recap_market_stream(
 
     # 3+4. 构建 prompt + 流式调用 LLM(整体 try-except,任何异常 yield error,避免前端卡死)
     try:
+        from app.services import auction_benchmark as auction_benchmark_svc
+        from app.services import dragon_tiger as dragon_tiger_svc
         from app.services.ai_provider import stream_ai_text
 
         # 龙虎榜摘要 (fuyao 专有): 拉取失败/未配置 → 空串, 复盘主流程不受影响
-        from app.services import dragon_tiger as dragon_tiger_svc
-
-        lhb_ctx = dragon_tiger_svc.build_recap_context(repo.store.data_dir)
+        lhb_ctx = dragon_tiger_svc.build_recap_context(repo.store.data_dir, actual_as_of)
 
         # 盘前风向标摘要 (fuyao 专有): 失败/未配置 → 空串
-        from app.services import auction_benchmark as auction_benchmark_svc
-
-        bench_ctx = auction_benchmark_svc.build_recap_context(repo.store.data_dir)
-        user_prompt = _build_user_prompt(overview, news or [], focus, lhb_ctx, bench_ctx)
+        bench_ctx = auction_benchmark_svc.build_recap_context(repo.store.data_dir, actual_as_of)
+        verified_news = _verified_news_through(news or [], actual_as_of)
+        user_prompt = _build_user_prompt(overview, verified_news, focus, lhb_ctx, bench_ctx)
         got_content = False
         async for delta in stream_ai_text(
             [

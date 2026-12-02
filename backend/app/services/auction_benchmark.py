@@ -258,30 +258,34 @@ def _respond(
     return payload
 
 
-def build_recap_context(data_dir: Path) -> str:
+def build_recap_context(data_dir: Path, target: date_cls | None = None) -> str:
     """AI 复盘的盘前风向标摘要段 (纯文本, 失败返回空串不影响复盘)。"""
     try:
-        payload = get_auction_benchmark(data_dir, None)
-        if payload.get("state") not in ("ok", "fallback_prev"):
+        payload = get_auction_benchmark(data_dir, target)
+        if payload.get("state") != "ok":
             return ""
         items = payload.get("items") or []
         if not items:
             return ""
         trade_date = payload.get("trade_date") or ""
+        try:
+            actual_date = date_cls.fromisoformat(str(trade_date))
+        except ValueError:
+            return ""
+        if target is not None and actual_date != target:
+            return ""
         lines = [f"(数据日期: {trade_date})"]
         segs = []
         for i in items:
             seg = (f"{i.get('name')}({i.get('thscode')}) 竞价{(i.get('auction_pct') or 0):+.2f}%"
                    f"[{'·'.join(i.get('tags') or [])}]")
             if i.get("day0_oc") is not None:
-                seg += f" → 当日开盘买{i['day0_oc']*100:+.2f}%"
-            if i.get("d1_pct") is not None:
-                seg += f", 次日{i['d1_pct']*100:+.2f}%"
+                seg += f" → 当日开盘至收盘{i['day0_oc']*100:+.2f}%"
             segs.append(seg)
         lines.append("盘前风向标名单: " + "; ".join(segs))
         ocs = [i["day0_oc"] for i in items if i.get("day0_oc") is not None]
         if ocs:
-            lines.append(f"名单当日(开盘买→收盘卖)均值 {sum(ocs)/len(ocs)*100:+.2f}%")
+            lines.append(f"名单当日开盘至收盘均值 {sum(ocs)/len(ocs)*100:+.2f}%")
         return "\n".join(lines)
     except Exception as e:  # noqa: BLE001 — 摘要失败不影响复盘主流程
         logger.debug("盘前风向标复盘摘要构建失败: %s", e)

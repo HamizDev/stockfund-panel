@@ -11,6 +11,11 @@ from app.services.screener import ScreenerService
 from app.strategy.engine import StrategyDataContext, StrategyEngine
 
 BUILTIN_DIR = Path(__file__).resolve().parents[1] / "app" / "strategy" / "builtin"
+BUILTIN_MATRIX_STRATEGY_COUNT = 27
+ETF_TREND_STRATEGY_FAMILIES = {
+    "etf_core_trend": "core",
+    "etf_sector_trend": "sector",
+}
 
 
 class _FakeRepo:
@@ -50,12 +55,35 @@ def test_all_builtin_strategies_use_matrix_backend_only():
     assert engine.load_errors() == []
     strategies = [engine.get(meta["id"]) for meta in engine.list_strategies()]
     matrix_strategies = [s for s in strategies if s.execution_backend == "matrix_native"]
-    assert len(matrix_strategies) == 25
+    assert len(matrix_strategies) == BUILTIN_MATRIX_STRATEGY_COUNT
     assert all(s.matrix_strategy is not None for s in matrix_strategies)
     assert all(s.filter_fn is None for s in matrix_strategies)
     assert all(s.filter_history_fn is None for s in matrix_strategies)
     # 分钟形态策略 (minute_filter) 已迁至自定义策略目录, 不在 builtin 加载范围
     assert [s.meta["id"] for s in strategies if s.execution_backend == "minute_filter"] == []
+
+
+def test_etf_trend_matrix_strategy_contracts():
+    """ETF 宽基/行业趋势策略保持各自池子、ETF日线口径和单标的动量规则。"""
+    from app.strategy.builtin._etf_presets import symbols_for
+
+    engine = _engine()
+    for strategy_id, family in ETF_TREND_STRATEGY_FAMILIES.items():
+        strategy = engine.get(strategy_id)
+        assert strategy.execution_backend == "matrix_native"
+        matrix_strategy = strategy.matrix_strategy
+        assert strategy.meta["asset_types"] == ["etf"]
+        assert strategy.meta["timeframes"] == ["1d"]
+        assert strategy.meta["scoring"] == {"momentum_20d": 1.0}
+        assert strategy.meta["order_by"] == "score"
+        assert strategy.meta["descending"] is True
+        assert strategy.meta["limit"] == 1
+        assert matrix_strategy.family == family
+        assert matrix_strategy.required_fields() == frozenset({"close", "volume", "raw_close"})
+        assert matrix_strategy.required_warmup_bars({}) == 60
+        assert symbols_for(family)
+
+    assert set(symbols_for("core")).isdisjoint(symbols_for("sector"))
 
 
 def test_all_builtin_matrix_formulas_accept_base_market_matrix():

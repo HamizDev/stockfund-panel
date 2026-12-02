@@ -39,6 +39,17 @@ from app.strategy.engine import StrategyDataContext, StrategyEngine
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
+def active_matrix_cache_entries(cache_root: Path, cache_path: str | Path) -> list[Path]:
+    """Return cache directories for the version produced by the given result."""
+    cache_path = Path(cache_path)
+    version_prefix = cache_path.name.partition("-")[0]
+    return sorted(
+        path
+        for path in cache_root.glob(f"{version_prefix}-*")
+        if path.is_dir()
+    )
+
+
 def test_common_matrix_features_match_polars_indicator_pipeline():
     rows = []
     start = date(2024, 1, 1)
@@ -690,6 +701,56 @@ def test_matrix_cache_can_be_cancelled_before_scan(tmp_path):
         )
 
 
+@pytest.mark.parametrize("denials", [2, 5], ids=["transient-lock", "persistent-lock"])
+def test_matrix_cache_publish_handles_permission_error(tmp_path, monkeypatch, denials):
+    market_root = tmp_path / "kline_daily_enriched"
+    current = date(2024, 3, 3)
+    partition = market_root / f"date={current.isoformat()}"
+    partition.mkdir(parents=True)
+    pl.DataFrame({
+        "symbol": ["000001.SZ"],
+        "date": [current],
+        "open": [10.0],
+        "high": [10.0],
+        "low": [10.0],
+        "close": [10.0],
+        "volume": [1_000.0],
+    }).write_parquet(partition / "part.parquet")
+    cache_root = tmp_path / "matrix_cache"
+
+    original_replace = matrix_module.os.replace
+    attempts = 0
+
+    def flaky_replace(source, destination):
+        nonlocal attempts
+        destination = Path(destination)
+        if destination.parent == cache_root and destination.name.startswith("v"):
+            attempts += 1
+            if attempts <= denials:
+                raise PermissionError(5, "transient matrix cache publish lock")
+        return original_replace(source, destination)
+
+    monkeypatch.setattr(matrix_module.os, "replace", flaky_replace)
+    def load():
+        return load_market_data_matrix_from_parquet(
+            market_root, current, current, field_columns=set(), cache_root=cache_root,
+        )
+
+    if denials == 5:
+        with pytest.raises(PermissionError):
+            load()
+        assert attempts == 5
+        assert list(cache_root.glob("v*-*")) == []
+    else:
+        market = load()
+        assert market.cache_status == "built"
+        assert denials < attempts <= 5
+        assert market.cache_path is not None
+        cache_path = Path(market.cache_path)
+        assert active_matrix_cache_entries(cache_root, cache_path) == [cache_path]
+    assert list(cache_root.glob(".*.tmp")) == []
+
+
 def test_matrix_cache_prunes_by_bytes_and_leaves_no_staging_directory(tmp_path):
     market_root = tmp_path / "kline_daily_enriched"
     current = date(2024, 3, 4)
@@ -732,7 +793,9 @@ def test_matrix_cache_prunes_by_bytes_and_leaves_no_staging_directory(tmp_path):
     del first
     gc.collect()
     assert second.close[0, 0] == pytest.approx(11.0)
-    assert len(list(cache_root.glob("v4-*"))) == 1
+    assert second.cache_path is not None
+    second_cache_path = Path(second.cache_path)
+    assert active_matrix_cache_entries(cache_root, second_cache_path) == [second_cache_path]
     assert list(cache_root.glob(".*.tmp")) == []
     assert len(list(cache_root.glob(".axes-v1-*.json"))) == 1
 
@@ -785,7 +848,9 @@ def test_managed_source_generation_skips_file_walk_and_invalidates_explicitly(tm
     assert changed.cache_path != first.cache_path
     del first, repeated
     gc.collect()
-    assert len(list(cache_root.glob("v4-*"))) == 1
+    assert changed.cache_path is not None
+    changed_cache_path = Path(changed.cache_path)
+    assert active_matrix_cache_entries(cache_root, changed_cache_path) == [changed_cache_path]
 
 
 def test_registered_builtin_matrix_strategies_share_one_cache_profile():

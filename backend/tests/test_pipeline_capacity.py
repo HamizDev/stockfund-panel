@@ -19,8 +19,8 @@ from app.tickflow.repository import KlineRepository
 def wait_for(predicate, timeout=2):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if predicate():
-            return
+        if result := predicate():
+            return result
         time.sleep(0.005)
     raise AssertionError("condition did not become true")
 
@@ -185,6 +185,7 @@ def test_api_jobs_wait_before_computing(
         db=SimpleNamespace(execute=lambda *args: None),
         refresh_cache=lambda: None,
         get_index_symbol_set=lambda: set(),
+        get_etf_symbol_set=lambda: set(),
     )
     app.state.capabilities = SimpleNamespace(has=lambda _: True)
     assert limiter.acquire("normal", timeout=0)
@@ -265,15 +266,15 @@ def test_background_pipeline_entries_share_capacity(capacity, monkeypatch, entry
     monkeypatch.setattr(repair_daily, "run_repair_daily", compute)
     assert limiter.acquire("normal", timeout=0)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        if entry == "scheduled":
-            future = pool.submit(daily_pipeline._run_tracked, compute, "test")
-        else:
-            state = SimpleNamespace(repo=object(), capabilities=SimpleNamespace(has=lambda _: True))
-            data_integrity.launch_integrity_repair(state, date(2026, 1, 1), "test")
-            future = None
         try:
-            wait_for(lambda: store.active_id() is not None)
-            jid = store.active_id()
+            if entry == "scheduled":
+                future = pool.submit(daily_pipeline._run_tracked, compute, "test")
+                jid = wait_for(store.active_id)
+            else:
+                state = SimpleNamespace(repo=object(), capabilities=SimpleNamespace(has=lambda _: True))
+                jid, is_new = data_integrity.launch_integrity_repair(state, date(2026, 1, 1), "test")
+                assert is_new
+                future = None
             wait_for(lambda: waiting(store, jid))
             assert store.get(jid)["status"] == "pending"
             assert not called.is_set()

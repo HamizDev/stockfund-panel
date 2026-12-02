@@ -1,15 +1,15 @@
 # ruff: noqa: RUF001, RUF002, RUF003 -- Chinese labels and documentation use native punctuation.
-"""内置扩展数据预设 — 概念/行业启动时只创建配置, 等待用户手动获取 (#199)。
+"""内置概念和行业扩展表默认手动获取，也可由用户启用定时拉取。
 
 设计原则:
   - provider 负责取得完整归属快照，本模块转换为本地 schema
-  - 保留用户自定义 recipe，仅迁移已知旧预设并停止旧自动拉取
+  - 保留用户的拉取配方和计划，仅迁移内置预设的已知旧地址
   - 当前归属不写成历史分区，完整快照成功后才替换成员表
   - 拉取失败只记 warning, 不阻断启动 (保持「没数据也能跑」)
 
 种子数据通过 provider 的 board_membership 能力取得同花顺 Fuyao 完整快照。
 目录与每个板块成分全部成功后才更新缓存；页面读取不触发批量请求。
-沪深北 A 股归属按日手动更新，不把获取时间当成公告时间或历史归属证据。
+沪深北 A 股归属保存为当前快照，获取时间不代表公告时间或历史归属。
 
 接入点: app.main.lifespan → ensure_builtin_presets(store.data_dir)
 """
@@ -55,7 +55,7 @@ def _concept_preset() -> ExtConfig:
             ExtField("股票简称", "string", "股票简称"),
             ExtField("所属概念", "string", "所属概念"),
         ],
-        description="同花顺Fuyao概念归属；手动获取，完整快照缓存24小时，不在页面读取时批量请求",
+        description="同花顺Fuyao概念归属，默认手动获取，完整快照缓存24小时",
         symbol_map={"type": "mapped", "col": "股票代码"},
         code_map={"type": "computed", "from": "symbol", "method": "strip_exchange"},
         pull=PullConfig(
@@ -86,7 +86,7 @@ def _industry_preset() -> ExtConfig:
             ExtField("股票简称", "string", "股票简称"),
             ExtField("所属同花顺行业", "string", "所属同花顺行业"),
         ],
-        description="同花顺Fuyao行业归属（不保证三级层级顺序）；手动获取，完整快照缓存24小时",
+        description="同花顺Fuyao行业归属（层级顺序未确认），默认手动获取，完整快照缓存24小时",
         symbol_map={"type": "mapped", "col": "股票代码"},
         code_map={"type": "computed", "from": "symbol", "method": "strip_exchange"},
         pull=PullConfig(
@@ -210,7 +210,7 @@ async def _fetch_json(url: str) -> list[dict]:
     )
 
 
-async def _seed_one(config: ExtConfig, flatten, data_dir: Path) -> int:
+async def _seed_one(config: ExtConfig, flatten, data_dir: Path, *, keep_strategy_cache: bool) -> int:
     """拉取 + 转换 + 写入单个预设。返回写入行数。"""
     from fastapi.concurrency import run_in_threadpool
 
@@ -225,8 +225,10 @@ async def _seed_one(config: ExtConfig, flatten, data_dir: Path) -> int:
     rows = flatten(raw)
     if not rows:
         raise RuntimeError('板块归属快照为空，保留已有数据')
-    n = rows_to_parquet(rows, config, data_dir, snapshot_date=cn_today(), replace_snapshot=True)
-    return n
+    return rows_to_parquet(
+        rows, config, data_dir, snapshot_date=cn_today(), replace_snapshot=True,
+        keep_strategy_cache=keep_strategy_cache,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -251,25 +253,15 @@ def is_managed_preset_pull(config: ExtConfig) -> bool:
 
 
 async def ensure_builtin_presets(data_dir: Path) -> None:
-    """启动时: 为缺失的预设创建 config.json (含 pull 配置), 但【不拉取数据】。
-
-    设计: 数据获取改为用户在概念/行业页手动点「获取数据」触发, 避免启动时
-    网络请求阻塞, 也避免「自动拉取」与「用户自主控制」的预期冲突。
-
-    安全保证:
-      - 保留用户名称、字段和自定义 URL; 仅迁移已知预设 URL 并关闭旧自动拉取
-      - 只写 config.json, 失败只记 warning 不阻断启动
-    """
+    """创建缺失的手动预设，迁移已知旧地址。定时调度按用户保存的开关和周期恢复。"""
     store = ExtConfigStore(data_dir)
 
     for config in _presets():
         existing = store.get(config.id)
         if existing is not None:
-            if is_managed_preset_pull(existing) and (existing.pull.url != config.pull.url or existing.pull.enabled):
+            if existing.pull and existing.pull.url != config.pull.url and is_managed_preset_pull(existing):
                 existing.pull.url = config.pull.url
-                existing.pull.enabled = False
-                store.upsert(existing)
-            # Preserve labels, schema and user-authored recipes; migrate only the known preset recipe.
+                store.upsert(existing, keep_strategy_cache=True)
             continue
         try:
             store.upsert(config)
@@ -278,8 +270,8 @@ async def ensure_builtin_presets(data_dir: Path) -> None:
             logger.warning("内置扩展表 %s 配置写入失败 (不影响启动): %s", config.id, e)
 
 
-async def fetch_preset(config_id: str, data_dir: Path) -> int:
-    """手动触发某个预设的数据拉取 (供 API 调用)。
+async def fetch_preset(config_id: str, data_dir: Path, *, keep_strategy_cache: bool = False) -> int:
+    """通过板块归属提供方拉取完整快照，供手动获取和定时任务调用。
 
     Raises:
         ValueError: config_id 不是内置预设
@@ -296,6 +288,6 @@ async def fetch_preset(config_id: str, data_dir: Path) -> int:
     if store.get(config_id) is None:
         store.upsert(config)
 
-    n = await _seed_one(config, flatten, data_dir)
-    logger.info("内置扩展表 %s 手动拉取成功: %d 行", config_id, n)
+    n = await _seed_one(config, flatten, data_dir, keep_strategy_cache=keep_strategy_cache)
+    logger.info("内置扩展表 %s 拉取成功: %d 行", config_id, n)
     return n

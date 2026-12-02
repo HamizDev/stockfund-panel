@@ -80,6 +80,17 @@ it('shows unavailable snapshot coverage instead of fabricated all-zero breadth',
   expect(host.querySelector('[role="img"]')).toBeNull()
 })
 
+it('shows the US snapshot quote time in New York and Beijing and fetch time in Beijing', async () => {
+  const snapshotAt = Date.parse('2026-10-16T14:30:00Z')
+  await render(<BroadMarketSummary state={snapshotState(snapshot({
+    market: 'us', currency: 'USD', timezone: 'America/New_York', scope: 'us_screener_pool',
+    source: 'yahoo_screener', quote_at_ms: snapshotAt, fetched_at_ms: snapshotAt + 60_000,
+  }))} onSelect={() => {}} />)
+
+  expect(host.textContent).toContain('报价截至 纽约 2026-10-16 10:30 · 北京 2026-10-16 22:30')
+  expect(host.textContent).toContain('本机采集 北京时间 2026-10-16 22:31')
+})
+
 it('does not count daily technicals whose bar date differs from the quote date', async () => {
   const olderDaily = {
     date: '2026-10-15', bars_count: 61,

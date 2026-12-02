@@ -5,7 +5,7 @@ export function changeClass(value: number | null | undefined) {
 }
 
 export function quoteDate(value: number | null, timezone: string) {
-  if (value == null || !Number.isFinite(value)) return null
+  if (value == null || !Number.isFinite(value) || value <= 0) return null
   const parts = new Intl.DateTimeFormat('en', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(value)
   const part = (type: string) => parts.find(p => p.type === type)?.value
   return `${part('year')}-${part('month')}-${part('day')}`
@@ -14,10 +14,13 @@ export function quoteDate(value: number | null, timezone: string) {
 /** A fixed observation pool, never a claim about full-market breadth. */
 export function observationStats(items: GlobalMarketOverviewItem[], timezone: string) {
   const securities = items.filter(item => item.kind !== 'index')
-  const dates = securities.filter(item => item.status === 'ok' && !item.stale).map(item => quoteDate(item.quote_at_ms, timezone)).filter((date): date is string => !!date)
+  const hasCompleteQuote = (item: GlobalMarketOverviewItem) => typeof item.price === 'number' && Number.isFinite(item.price) && item.price > 0
+    && typeof item.change_pct === 'number' && Number.isFinite(item.change_pct)
+    && quoteDate(item.quote_at_ms, timezone) != null
+  const hasCurrentQuote = (item: GlobalMarketOverviewItem) => item.status === 'ok' && !item.stale && hasCompleteQuote(item)
+  const dates = securities.filter(hasCurrentQuote).map(item => quoteDate(item.quote_at_ms, timezone)).filter((date): date is string => !!date)
   const date = dates.sort().at(-1) ?? null
-  const eligible = (item: GlobalMarketOverviewItem) => item.status === 'ok' && !item.stale
-    && item.price != null && Number.isFinite(item.price) && item.change_pct != null && Number.isFinite(item.change_pct)
+  const eligible = (item: GlobalMarketOverviewItem) => hasCurrentQuote(item)
     && date != null && quoteDate(item.quote_at_ms, timezone) === date
   const covered = securities.filter(eligible)
   const indices = items.filter(item => item.kind === 'index' && eligible(item))

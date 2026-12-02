@@ -64,6 +64,26 @@ describe('global market overview metrics', () => {
     expect(stats.indexUp).toBe(1)
   })
 
+  it('does not advance the statistic date with incomplete or failed quote rows', () => {
+    const stats = observationStats([
+      item({ symbol: 'VALID.HK', quote_at_ms: quoteTime('2026-10-18T01:00:00Z') }),
+      item({ symbol: 'NO-PRICE-LATER.HK', price: null, quote_at_ms: quoteTime('2026-10-20T01:00:00Z') }),
+      item({ symbol: 'NO-CHANGE-LATER.HK', change_pct: null, quote_at_ms: quoteTime('2026-10-21T01:00:00Z') }),
+      item({ symbol: 'ERROR-LATER.HK', status: 'error', quote_at_ms: quoteTime('2026-10-22T01:00:00Z') }),
+      item({ symbol: 'STALE-LATER.HK', stale: true, quote_at_ms: quoteTime('2026-10-23T01:00:00Z') }),
+    ], 'Asia/Hong_Kong')
+
+    expect(stats.date).toBe('2026-10-18')
+    expect(stats.covered).toBe(1)
+
+    const empty = observationStats([
+      item({ symbol: 'NO-PRICE.HK', price: null }),
+      item({ symbol: 'NO-CHANGE.HK', change_pct: null }),
+    ], 'Asia/Hong_Kong')
+    expect(empty.date).toBeNull()
+    expect(empty.covered).toBe(0)
+  })
+
   it('formats change_pct as a decimal ratio without multiplying it twice', () => {
     const text = formatGlobalMarketChange(0.0366)
 
