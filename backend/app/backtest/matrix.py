@@ -1236,7 +1236,9 @@ def _build_market_data_matrix_cache_from_dataset(
         )
         _raise_if_matrix_cancelled(cancel_event)
         try:
-            os.replace(temporary, cache_path)
+            from app.tickflow.repository import replace_with_retry
+
+            replace_with_retry(temporary, cache_path, attempts=5, delay_s=0.1)
         except OSError:
             if (cache_path / "manifest.json").exists():
                 shutil.rmtree(temporary, ignore_errors=True)
