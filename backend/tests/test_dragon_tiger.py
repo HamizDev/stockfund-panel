@@ -32,15 +32,16 @@ def data_dir(tmp_path: Path) -> Path:
 class _FakeProvider:
     """按 (board, date) 记录调用; fail_dates 中的日期抛 FuyaoError。"""
 
-    def __init__(self, fail_dates: set[str] | None = None):
+    def __init__(self, fail_dates: set[str] | None = None, board_dates: dict[str, str] | None = None):
         self.calls: list[tuple] = []
         self.fail_dates = fail_dates or set()
+        self.board_dates = board_dates or {}
 
     def dragon_tiger(self, board_type: str, date: str | None) -> dict:
         self.calls.append((board_type, date))
         if date in self.fail_dates:
             raise FuyaoError(f"code=3002: {date} 未就绪")
-        iso = date or "2026-08-28"
+        iso = self.board_dates.get(board_type) or date or "2026-08-28"
         return {
             "trade_date": iso,
             "count": 2,
@@ -145,11 +146,27 @@ def test_corrupt_cache_refetches(data_dir, monkeypatch):
 # ---- AI 复盘摘要 ----
 
 def test_build_recap_context_contains_summary(data_dir, monkeypatch):
-    _use_provider(monkeypatch, _FakeProvider())
-    ctx = dt.build_recap_context(data_dir)
+    provider = _use_provider(monkeypatch, _FakeProvider())
+    ctx = dt.build_recap_context(data_dir, date(2026, 8, 28))
+    assert provider.calls[0] == ("all", "2026-08-28")
     assert "净买入居前" in ctx and "贵州茅台" in ctx
     assert "机构净买居前" in ctx
     assert "宁波桑田路" in ctx
+
+
+def test_recap_context_excludes_fallback_date(data_dir, monkeypatch):
+    _use_provider(monkeypatch, _FakeProvider(fail_dates={"2026-08-28"}))
+    assert dt.build_recap_context(data_dir, date(2026, 8, 28)) == ""
+
+
+def test_recap_context_excludes_subboards_from_another_date(data_dir, monkeypatch):
+    provider = _use_provider(monkeypatch, _FakeProvider(board_dates={"org": "2026-08-27"}))
+    ctx = dt.build_recap_context(data_dir, date(2026, 8, 28))
+
+    assert provider.calls[0] == ("all", "2026-08-28")
+    assert "净买入居前" in ctx
+    assert "机构净买居前" not in ctx
+    assert "活跃游资" in ctx
 
 
 def test_build_recap_context_empty_without_source(data_dir, monkeypatch):

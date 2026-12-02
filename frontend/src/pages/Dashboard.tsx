@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, useEffect } from 'react'
+import { lazy, Suspense, useState, useEffect, useRef } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -661,6 +661,7 @@ function ChinaDashboard() {
   })
   useEffect(() => storage.pageView.dashboardCn.set(selectedDate ?? null), [selectedDate])
   const [manualFetching, setManualFetching] = useState(false)
+  const refreshLock = useRef(false)
   const [previewStock, setPreviewStock] = useState<{
     symbol: string
     name?: string
@@ -762,15 +763,20 @@ function ChinaDashboard() {
     if (pipelineJobs.data?.active_id) setFetchJobId(pipelineJobs.data.active_id)
   }, [hasNoData, fetchJobId, pipelineJobs.data?.active_id, pipelineJobs.isFetched, pipelineJobs.isFetching])
 
-  // 手动刷新: 先重建后端 Polars 缓存(解决跨天残留), 再重新拉看板数据
-  const handleRefresh = () => {
+  // 仅重新请求当前选中日期的看板聚合快照；完整数据同步仍走独立的同步入口。
+  const handleRefresh = async () => {
+    if (refreshLock.current || overview.isFetching) return
+    refreshLock.current = true
     setManualFetching(true)
-    api.refreshCache()
-      .then(() => qc.invalidateQueries({ queryKey: ['overview-market'] }))
-      .catch(() => toast('刷新失败，当前仍显示最近可用行情', 'error'))
-      .finally(() => {
-        overview.refetch().finally(() => setManualFetching(false))
-      })
+    try {
+      const result = await overview.refetch()
+      if (result.isError) toast('刷新失败，仍显示最近一次看板数据', 'error')
+    } catch {
+      toast('刷新失败，仍显示最近一次看板数据', 'error')
+    } finally {
+      refreshLock.current = false
+      setManualFetching(false)
+    }
   }
 
   if (overview.isLoading && !data) {
@@ -876,10 +882,11 @@ function ChinaDashboard() {
           )}
           <button
             onClick={handleRefresh}
-            disabled={manualFetching}
+            disabled={manualFetching || overview.isFetching}
+            title="重新获取当前选中日期的看板数据"
             className="inline-flex items-center gap-1 rounded-btn border border-border bg-elevated px-2 py-1 text-[11px] text-secondary transition-colors hover:text-foreground disabled:opacity-50"
           >
-            <RefreshCw className={`h-3 w-3 ${manualFetching ? 'animate-spin' : ''}`} />重载
+            <RefreshCw className={`h-3 w-3 ${manualFetching || overview.isFetching ? 'animate-spin' : ''}`} />刷新
           </button>
         </div>
       </div>

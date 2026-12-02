@@ -183,17 +183,32 @@ def get_dragon_tiger(data_dir: Path, target: date_cls | None = None) -> dict:
         return {"state": "no_data", "message": str(e)}
 
 
-def build_recap_context(data_dir: Path) -> str:
+def build_recap_context(data_dir: Path, target: date_cls | None = None) -> str:
     """AI 复盘的龙虎榜摘要段 (纯文本, 失败返回空串不影响复盘)。"""
     try:
-        payload = get_dragon_tiger(data_dir, None)
-        if payload.get("state") not in ("ok", "fallback_prev"):
+        payload = get_dragon_tiger(data_dir, target)
+        if payload.get("state") != "ok":
             return ""
-        items = payload.get("all", {}).get("stock_items") or []
-        org_items = payload.get("org", {}).get("stock_items") or []
-        hm_items = payload.get("hot_money", {}).get("hot_money_items") or []
-        trade_date = payload.get("trade_date") or ""
-        lines = [f"(数据日期: {trade_date})"]
+        try:
+            actual_date = date_cls.fromisoformat(str(payload.get("trade_date") or ""))
+        except ValueError:
+            return ""
+        if target is not None and actual_date != target:
+            return ""
+        expected_date = target or actual_date
+
+        def same_day_board(name: str) -> dict:
+            board = payload.get(name)
+            if not isinstance(board, dict) or board.get("trade_date") != expected_date.isoformat():
+                return {}
+            return board
+
+        items = same_day_board("all").get("stock_items") or []
+        org_items = same_day_board("org").get("stock_items") or []
+        hm_items = same_day_board("hot_money").get("hot_money_items") or []
+        if not items and not org_items and not hm_items:
+            return ""
+        lines = [f"(数据日期: {expected_date.isoformat()})"]
 
         top_buy = sorted(
             [i for i in items if (i.get("net_value") or 0) > 0],

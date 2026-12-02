@@ -2,7 +2,8 @@ import { Activity, BarChart3, Flame, Layers3, Radar, TrendingUp } from 'lucide-r
 import { dashboardPanel, KpiCell, SectionTitle } from '@/components/dashboard/Primitives'
 import { boardMetrics, DISTRIBUTION_LABELS, rankedObservations } from './boardMetrics'
 import { changeClass } from './overviewMetrics'
-import { formatGlobalInstrumentPrice, formatGlobalMarketChange, formatGlobalMarketTime, GLOBAL_MARKET_CURRENCIES } from './marketFormatters'
+import { formatGlobalCollectionTime, formatGlobalQuoteTime } from './quotePresentation'
+import { formatGlobalInstrumentPrice, formatGlobalMarketChange, GLOBAL_MARKET_CURRENCIES } from './marketFormatters'
 import type { GlobalMarket, GlobalMarketCurrency, GlobalMarketOverviewItem, GlobalMarketSnapshot, GlobalMarketSnapshotSource, GlobalMarketSnapshotScope, GlobalSnapshotState, MarketSnapshotItem } from './types'
 
 const pct = formatGlobalMarketChange
@@ -130,7 +131,7 @@ export function BroadMarketSummary({ state, onSelect }: { state?: GlobalSnapshot
       </section>)}
     </div>
     {data?.ranks.amount.some(row => row.source === 'sina_hk_public') && <p className="px-1 text-[10px] text-muted">成交额单位尚未核实，展示原始值，不与其他口径直接比较；未核实单位的成交量留空。</p>}
-    {data && <p className="min-w-0 break-words px-1 text-[10px] text-muted">报价截至 {data.quote_at_ms ? formatGlobalMarketTime(data.quote_at_ms / 1000, data.timezone, true) : '—'} · 本机采集 {formatGlobalMarketTime(data.fetched_at_ms / 1000, data.timezone, true)} · 缓存5分钟 · 未纳入 {data.skipped} 条</p>}
+    {data && <p className="min-w-0 break-words px-1 text-[10px] text-muted">报价截至 {data.quote_at_ms ? formatGlobalQuoteTime(data.quote_at_ms, data.market, true) : '—'} · 本机采集 {formatGlobalCollectionTime(data.fetched_at_ms, true)} · 缓存5分钟 · 未纳入 {data.skipped} 条</p>}
   </section>
 }
 

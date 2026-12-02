@@ -115,13 +115,44 @@ it('uses shared board navigation, index points, and real currency only for secur
   expect(host.querySelector('nav[aria-label="看板市场切换"]')?.textContent).toContain('美股看板')
   expect(host.textContent).toContain('覆盖池与观察池均不代表全市场')
   expect(host.textContent).not.toContain('Yahoo核心观察报价')
-  expect(host.textContent).not.toContain('报价来源')
+  expect(host.textContent).toContain('报价来源与状态')
   expect(host.textContent).not.toContain('东财公开行情')
   expect(mock.canvas?.formatPrice?.(100)).toBe('100.00 点')
   expect(host.textContent).toContain('+1.23%')
   await click('腾讯控股')
   expect(mock.canvas?.symbol).toBe('00700.HK')
   expect(mock.canvas?.formatPrice?.(100)).toBe('HK$100.00')
+})
+
+it('uses the newest valid same-symbol quote and keeps its change, source, time, and cache state together', async () => {
+  const overview = completeOverview('us')
+  Object.assign(overview.items[0], {
+    price: null, change_pct: 0.04, quote_at_ms: Date.parse('2026-10-16T14:45:00Z'),
+    status: 'error', stale: true, error: '观察池刷新失败',
+  })
+  mock.overview.mockResolvedValueOnce(overview)
+  mock.chart.mockResolvedValueOnce({
+    market: 'us', symbol: '^GSPC', interval: '1d', name: '标普500', kind: 'index', source: 'yahoo_public',
+    quote: { price: 5000.25, change_pct: null }, quote_at_ms: Date.parse('2026-10-16T14:30:00Z'),
+    fetched_at_ms: Date.parse('2026-10-16T14:31:00Z'), cached: true, stale: false, error: null, warnings: [],
+    bars: [{ time: '2026-10-16', open: 4990, high: 5010, low: 4980, close: 5000, volume: 1 }],
+  })
+
+  await render('us')
+
+  expect(host.textContent).toContain('5,000.25 点')
+  expect(host.textContent).not.toContain('+4.00%')
+  expect(host.textContent).toContain('K线 · Yahoo公开行情 · 接口缓存')
+  expect(host.textContent).toContain('纽约 2026-10-16 10:30 · 北京 2026-10-16 22:30')
+  expect(host.textContent).toContain('观察池缓存约60秒 · 排行缓存5分钟')
+})
+
+it('distinguishes an empty settled observation pool from a pool still loading', async () => {
+  mock.overview.mockResolvedValueOnce({ market: 'us', items: [], loading: false })
+  await render('us')
+  expect(host.textContent).toContain('当前没有可用的观察标的')
+  expect(host.textContent).toContain('暂无完整有效报价日')
+  expect(host.textContent).not.toContain('观察列表加载中')
 })
 
 it('restores independent symbol/interval selection and does not flash another market', async () => {
@@ -200,7 +231,7 @@ it('keeps the previous complete overview when the same market returns an empty l
   })
 })
 
-it('reuses cached overview and chart after more than five idle minutes while refreshes are pending', async () => {
+it('reuses cached overview and chart after more than fifteen idle minutes while refreshes are pending', async () => {
   vi.useFakeTimers()
   await act(async () => {
     root.render(<MemoryRouter><QueryClientProvider client={qc}><GlobalDashboard key="hk" market="hk" /></QueryClientProvider></MemoryRouter>)
@@ -215,7 +246,7 @@ it('reuses cached overview and chart after more than five idle minutes while ref
   expect(cachedChart).toBeDefined()
 
   await act(async () => root.render(<div />))
-  await vi.advanceTimersByTimeAsync(5 * 60_000 + 1)
+  await vi.advanceTimersByTimeAsync(15 * 60_000 + 1)
   expect(qc.getQueryData(overviewKey)).toEqual(cachedOverview)
   expect(qc.getQueryData(chartKey)).toEqual(cachedChart)
 

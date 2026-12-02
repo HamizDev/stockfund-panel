@@ -44,16 +44,17 @@ def data_dir(tmp_path: Path) -> Path:
 class _FakeProvider:
     """记录调用; fail_dates 中的日期抛 FuyaoError。"""
 
-    def __init__(self, fail_dates: set[str] | None = None):
+    def __init__(self, fail_dates: set[str] | None = None, returned_date: str | None = None):
         self.calls: list[str | None] = []
         self.fail_dates = fail_dates or set()
+        self.returned_date = returned_date
 
     def short_term_benchmark(self, date_iso: str | None) -> dict:
         self.calls.append(date_iso)
         if date_iso in self.fail_dates:
             raise FuyaoError(f"code=3002: {date_iso} 未就绪")
         return {
-            "date": date_iso or "2026-08-28",
+            "date": self.returned_date or date_iso or "2026-08-28",
             "date_ms": 0,
             "item": [
                 {"thscode": "600519.SH", "ticker": "600519", "name": "贵州茅台",
@@ -167,10 +168,22 @@ def test_enrich_missing_kline_gives_none(data_dir, monkeypatch):
 
 def test_build_recap_context_contains_summary(data_dir, monkeypatch):
     _use_provider(monkeypatch, _FakeProvider())
-    ctx = ab.build_recap_context(data_dir)
+    ctx = ab.build_recap_context(data_dir, date(2026, 8, 27))
     assert "盘前风向标名单" in ctx and "贵州茅台" in ctx
+    assert "数据日期: 2026-08-27" in ctx
     assert "白酒" in ctx  # 概念标签
     assert "当日" in ctx  # 收益对照
+    assert "次日" not in ctx
+
+
+def test_recap_context_excludes_fallback_date(data_dir, monkeypatch):
+    _use_provider(monkeypatch, _FakeProvider(fail_dates={"2026-08-28"}))
+    assert ab.build_recap_context(data_dir, date(2026, 8, 28)) == ""
+
+
+def test_recap_context_excludes_provider_date_mismatch(data_dir, monkeypatch):
+    _use_provider(monkeypatch, _FakeProvider(returned_date="2026-08-27"))
+    assert ab.build_recap_context(data_dir, date(2026, 8, 28)) == ""
 
 
 def test_build_recap_context_empty_without_source(data_dir, monkeypatch):

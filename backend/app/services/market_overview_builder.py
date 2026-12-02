@@ -14,12 +14,13 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Iterable
-from datetime import date
+from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any
 
 import polars as pl
 
+from app.market_time import CN_TZ, cn_today
 from app.services.ext_data import ExtConfig, ExtConfigStore
 from app.services.index_const import CORE_INDEX_NAMES, CORE_INDEX_SYMBOLS
 from app.services.screener import ScreenerService
@@ -86,14 +87,23 @@ def _quote_status(quote_service) -> dict:
     return qs.status()
 
 
-def _index_quotes(repo, quote_service, as_of: date | None = None) -> list[dict]:
+def _index_quotes(repo, quote_service, as_of: date | None = None, *, required_date: date | None = None) -> list[dict]:
     rows: list[dict] = []
     if quote_service and as_of is None:
         df = quote_service.get_index_quotes(list(CORE_INDEX_SYMBOLS))
         if not df.is_empty():
             rows = df.to_dicts()
 
-    if not rows and repo:
+    if required_date is not None:
+        start_ms = datetime.combine(required_date, time.min, tzinfo=CN_TZ).timestamp() * 1000
+        rows = [
+            row for row in rows
+            if row.get("_source_timestamp_verified") is not False
+            and start_ms <= (_finite(row.get("timestamp")) or 0) < start_ms + 86_400_000
+            and (_finite(row.get("last_price")) or 0) > 0
+        ]
+    live_symbols = {row.get("symbol") for row in rows}
+    if repo and (not rows or (required_date is not None and set(CORE_INDEX_SYMBOLS) - live_symbols)):
         placeholders = ", ".join("?" for _ in CORE_INDEX_SYMBOLS)
         try:
             db_rows = repo.execute_all(
@@ -116,11 +126,13 @@ def _index_quotes(repo, quote_service, as_of: date | None = None) -> list[dict]:
                 SELECT symbol, date, last_price, prev_close
                 FROM latest
                 """,
-                [*CORE_INDEX_SYMBOLS, as_of, as_of],
+                [*CORE_INDEX_SYMBOLS, required_date or as_of, required_date or as_of],
             )
         except Exception:  # noqa: BLE001
             db_rows = []
         for symbol, dt, last_price, prev_close in db_rows:
+            if required_date is not None and (symbol in live_symbols or str(dt) != required_date.isoformat()):
+                continue
             change_amount = None
             change_pct = None
             lp = _finite(last_price)
@@ -284,7 +296,12 @@ def _read_ext_rows(
     data_dir,
     config: ExtConfig,
     dimension_fields: str | Iterable[str],
+    *,
+    as_of: date | None = None,
 ) -> list[dict]:
+    if as_of is not None and as_of != cn_today() and config.mode != "timeseries":
+        # The current snapshot has no historical date for its classification.
+        return []
     fields = [dimension_fields] if isinstance(dimension_fields, str) else list(dimension_fields)
     fields = list(dict.fromkeys(fields))
 
@@ -296,7 +313,9 @@ def _read_ext_rows(
             all_files = _ext_files(data_dir, config)
         else:
             all_files = canonical_files
-            can_prune_latest = bool(canonical_files)
+            if as_of is not None:
+                all_files = [path for path in all_files if Path(path).parent.name[5:] <= as_of.isoformat()]
+            can_prune_latest = bool(all_files)
     else:
         all_files = _ext_files(data_dir, config)
     if not all_files:
@@ -359,6 +378,12 @@ def _read_ext_rows(
     if df is None or df.is_empty() or not any(field in df.columns for field in fields):
         return []
 
+    if as_of is not None and config.mode == "timeseries":
+        if "date" not in df.columns:
+            return []
+        df = df.with_columns(pl.col("date").cast(pl.Date, strict=False)).filter(pl.col("date") <= as_of)
+        if df.is_empty():
+            return []
     if config.mode == "timeseries" and "date" in df.columns:
         latest = df.get_column("date").max()
         if latest is not None:
@@ -478,6 +503,8 @@ def _dimension_ranks(
     repo,
     dimensions: dict[str, int | None],
     limit: int = 5,
+    *,
+    as_of: date | None = None,
 ) -> dict[str, dict]:
     empty = {kind: {"leading": [], "lagging": []} for kind in dimensions}
     if not rows:
@@ -502,7 +529,7 @@ def _dimension_ranks(
         }
         if not fields:
             continue
-        for ext_row in _read_ext_rows(repo.store.data_dir, config, fields.values()):
+        for ext_row in _read_ext_rows(repo.store.data_dir, config, fields.values(), as_of=as_of):
             quote = None
             for key in _symbol_keys(ext_row, config):
                 quote = quote_map.get(key)
@@ -613,6 +640,8 @@ def build_market_overview(
     quote_service=None,
     depth_service=None,
     as_of: date | None = None,
+    *,
+    recap_session: bool = False,
 ) -> dict:
     """装配市场总览(与原 overview._build_overview 行为一致)。
 
@@ -621,6 +650,7 @@ def build_market_overview(
         quote_service: QuoteService(可选;实时指数行情来源)。
         depth_service: DepthService(可选;五档封板修正)。
         as_of: 指定日期,None 则取最新有数据日。
+        recap_session: 复盘只采纳该交易日有来源时间的指数报价或同日日线。
     """
     svc = ScreenerService(repo)
     # 调用方未指定日期时视为"最新"请求: 指数行情走实时缓存 (quote_service),
@@ -628,7 +658,8 @@ def build_market_overview(
     explicit_as_of = as_of is not None
     as_of = as_of or svc.latest_date()
     status = _quote_status(quote_service)
-    indices = _index_quotes(repo, quote_service, None if not explicit_as_of else as_of)
+    indices = _index_quotes(repo, quote_service, as_of if explicit_as_of else None,
+                            required_date=as_of if recap_session else None)
 
     if not as_of:
         return {
@@ -770,11 +801,12 @@ def build_market_overview(
     avg_vol_ratio = sum(vol_ratios) / len(vol_ratios) if vol_ratios else 1
     high_vol_ratio = sum(1 for v in vol_ratios if v >= 1.5)
 
-    dimension_ranks = _dimension_ranks(rows, repo, {"concept": None, "industry": 2})
+    dimension_ranks = _dimension_ranks(rows, repo, {"concept": None, "industry": 2},
+                                       as_of=as_of if recap_session else None)
     concept_rank = dimension_ranks["concept"]
     industry_rank = dimension_ranks["industry"]
     # 行业成分数据缺失时, 用腾讯行业指数作明确标注的降级展示。
-    if not industry_rank.get("leading") and not industry_rank.get("lagging"):
+    if not recap_session and not industry_rank.get("leading") and not industry_rank.get("lagging"):
         industry_rank = _em_industry_rank()
 
     strong_diff_pct = (strong_up - strong_down) / total * 100 if total else 0

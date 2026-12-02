@@ -24,11 +24,9 @@ const CODEX_PROVIDER = 'codex_cli'
 const OPENAI_PROVIDER = 'openai'
 const OPENAI_COMPAT_PROVIDER = 'openai_compat'
 const CODEX_COMMAND = 'codex'
-const DEFAULT_CODEX_MODEL = 'gpt-6.1-sol'
-const DEFAULT_CODEX_REASONING_EFFORT = 'xhigh'
+const DEFAULT_CODEX_MODEL = 'gpt-6.2-sol'
 const DEFAULT_OPENAI_MODEL = 'gpt-5.5'
 const DEFAULT_REASONING_EFFORT = 'high'
-const SAVED_CODEX_OPTION_VALUE = '__saved_codex_config__'
 const CODEX_REASONING_LABELS: Record<string, string> = {
   high: '高',
   xhigh: '极高',
@@ -38,15 +36,8 @@ const CODEX_REASONING_LABELS: Record<string, string> = {
 type CodexModelOption = { label: string; value: string; model: string; effort: string; hint: string }
 
 const CODEX_MODEL_OPTIONS: CodexModelOption[] = [
-  { label: 'GPT-6.1 Sol · 极高（推荐）', value: 'gpt-6.1-sol:xhigh', model: 'gpt-6.1-sol', effort: 'xhigh', hint: '默认使用 GPT-6.1 Sol 与极高推理档' },
-  { label: 'GPT-6.1 Sol · 最大', value: 'gpt-6.1-sol:max', model: 'gpt-6.1-sol', effort: 'max', hint: '适合复杂任务专项复核，会增加耗时与用量' },
-  { label: 'GPT-6 Sol · 极高', value: 'gpt-6-sol:xhigh', model: 'gpt-6-sol', effort: 'xhigh', hint: '保留显式选择 GPT-6 Sol 与极高推理档' },
-  { label: 'GPT-5.6 Sol · 极高', value: 'gpt-5.6-sol:xhigh', model: 'gpt-5.6-sol', effort: 'xhigh', hint: '兼容此前保存的模型选择' },
-  { label: 'GPT-5.6 Terra · 极高', value: 'gpt-5.6-terra:xhigh', model: 'gpt-5.6-terra', effort: 'xhigh', hint: '平衡智能、速度与使用成本' },
-  { label: 'GPT-5.6 Luna · 极高', value: 'gpt-5.6-luna:xhigh', model: 'gpt-5.6-luna', effort: 'xhigh', hint: '适合成本敏感与高频分析任务' },
-  { label: 'gpt-5.5 · 高', value: 'gpt-5.5:high', model: 'gpt-5.5', effort: 'high', hint: '使用 gpt-5.5 + high 推理档' },
-  { label: 'gpt-5.5 · 极高', value: 'gpt-5.5:xhigh', model: 'gpt-5.5', effort: 'xhigh', hint: '使用 gpt-5.5 + xhigh 推理档' },
-  { label: '跟随本机 Codex 默认', value: '', model: '', effort: '', hint: '使用本机 Codex CLI 配置的默认模型与推理强度' },
+  { label: 'GPT-6.2 Astra · 最大', value: 'gpt-6.2-astra:max', model: 'gpt-6.2-astra', effort: 'max', hint: '用于需要深入推理的分析与复盘' },
+  { label: 'GPT-6.2 Sol · 最大（默认）', value: 'gpt-6.2-sol:max', model: 'gpt-6.2-sol', effort: 'max', hint: '看板默认使用 GPT-6.2 Sol 与最大推理档' },
 ]
 
 const codexModelLabel = (model?: string, effort?: string) => {
@@ -111,26 +102,11 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
   const configTitle = isCodexProvider ? 'Codex CLI 配置' : isOpenAIProvider ? 'OpenAI 配置' : selectedPreset.custom ? '自定义配置' : `${selectedPreset.label} 配置`
   const savedCodexModel = s?.ai_codex_model ?? (savedCodexProvider ? (s?.ai_model ?? '') : '')
   const savedCodexEffort = s?.ai_codex_reasoning_effort ?? ''
-  const savedCodexOptionKnown = CODEX_MODEL_OPTIONS.some(option =>
-    option.model === savedCodexModel && option.effort === savedCodexEffort,
-  )
-  const savedCodexOption: CodexModelOption | null =
-    (savedCodexModel || savedCodexEffort) && !savedCodexOptionKnown
-      ? {
-          label: `${codexModelLabel(savedCodexModel, savedCodexEffort)}（当前配置）`,
-          value: SAVED_CODEX_OPTION_VALUE,
-          model: savedCodexModel,
-          effort: savedCodexEffort,
-          hint: '保留项目中已保存的模型与推理档；此兼容项不可编辑',
-        }
-      : null
-  const codexModelOptions = savedCodexOption
-    ? [savedCodexOption, ...CODEX_MODEL_OPTIONS]
-    : CODEX_MODEL_OPTIONS
-  const selectedCodexModelOption = codexModelOptions.find(option =>
-    option.model === codexModel && option.effort === codexReasoningEffort,
-  ) ?? CODEX_MODEL_OPTIONS[0]
+  const selectedCodexModelOption = CODEX_MODEL_OPTIONS.find(option => option.model === codexModel)
+    ?? CODEX_MODEL_OPTIONS.find(option => option.model === DEFAULT_CODEX_MODEL)!
   const codexModelSelectValue = selectedCodexModelOption.value
+  const savedCodexNeedsMigration = (savedCodexProvider || !!s?.ai_codex_model)
+    && (savedCodexModel !== codexModel || savedCodexEffort !== codexReasoningEffort)
   const canSave = isCodexProvider ? true : !!baseUrl.trim() && !!model.trim()
 
   useEffect(() => {
@@ -155,8 +131,11 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
     setBaseUrl(savedBaseUrl)
     setModel(savedOpenAIModel)
     setReasoningEffort(s.ai_reasoning_effort ?? DEFAULT_REASONING_EFFORT)
-    setCodexModel(s.ai_codex_model ?? (savedProvider === CODEX_PROVIDER ? s.ai_model : '') ?? '')
-    setCodexReasoningEffort(s.ai_codex_reasoning_effort ?? '')
+    const storedCodexModel = s.ai_codex_model ?? (savedProvider === CODEX_PROVIDER ? s.ai_model : '') ?? ''
+    const supportedCodexOption = CODEX_MODEL_OPTIONS.find(option => option.model === storedCodexModel)
+      ?? CODEX_MODEL_OPTIONS.find(option => option.model === DEFAULT_CODEX_MODEL)!
+    setCodexModel(supportedCodexOption.model)
+    setCodexReasoningEffort(supportedCodexOption.effort)
     setCodexCommand(s.ai_codex_command ?? CODEX_COMMAND)
     const ua = s.ai_user_agent ?? ''
     setCustomUa(!!ua)
@@ -266,9 +245,11 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
       return
     }
     if (p.provider === CODEX_PROVIDER) {
+      const supportedCodexOption = CODEX_MODEL_OPTIONS.find(option => option.model === codexModel)
+        ?? CODEX_MODEL_OPTIONS.find(option => option.model === DEFAULT_CODEX_MODEL)!
       setProvider(CODEX_PROVIDER)
-      setCodexModel(p.model)
-      setCodexReasoningEffort(DEFAULT_CODEX_REASONING_EFFORT)
+      setCodexModel(supportedCodexOption.model)
+      setCodexReasoningEffort(supportedCodexOption.effort)
       setCodexCommand(CODEX_COMMAND)
       return
     }
@@ -398,16 +379,21 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
                   value={codexModelSelectValue}
                   onChange={e => {
                     const value = e.target.value
-                    const option = codexModelOptions.find(item => item.value === value) ?? CODEX_MODEL_OPTIONS[0]
+                    const option = CODEX_MODEL_OPTIONS.find(item => item.value === value) ?? CODEX_MODEL_OPTIONS[0]
                     setCodexModel(option.model)
                     setCodexReasoningEffort(option.effort)
                   }}
                   className={INPUT_CLS}
                 >
-                  {codexModelOptions.map(option => (
-                    <option key={option.value || 'codex-local-default'} value={option.value}>{option.label}</option>
+                  {CODEX_MODEL_OPTIONS.map(option => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
                   ))}
                 </select>
+                {isCodexProvider && savedCodexNeedsMigration && (
+                  <p className="mt-1 text-[10px] text-muted">
+                    原配置为 {codexModelLabel(savedCodexModel, savedCodexEffort)}，当前草稿为 {codexModelLabel(codexModel, codexReasoningEffort)}。点击“保存配置”后应用。
+                  </p>
+                )}
               </Field>
             </div>
           ) : (
