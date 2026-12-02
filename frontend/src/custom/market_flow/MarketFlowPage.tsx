@@ -176,7 +176,7 @@ export function MarketFlowPage() {
             </Link>
           })}
         </div>
-        <p className="text-muted">获取时间不是数据公告时间；完整刷新只在手动获取时执行，24小时内复用快照。</p>
+        <p className="text-muted">获取时间指本机取得快照的时间。可手动刷新，也可在扩展数据中开启定时拉取。24 小时内复用完整快照。</p>
       </section>
       <div className="flex items-center gap-1">
         {TABS.map((t) => (

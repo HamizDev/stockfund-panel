@@ -14,14 +14,16 @@ def test_concept_flatten_drops_missing_value_placeholders():
     assert rows[0]["所属概念"] == "银行;金融科技"
 
 
-def test_industry_flatten_drops_missing_value_placeholders():
+def test_industry_flatten_keeps_independent_memberships_and_drops_missing_values():
     rows = _flatten_industry_rows([{
         "symbol": "600000.SH",
         "name": "浦发银行",
-        "industries": ["金融", "None", "银行"],
+        "industries": ["金融", "None", "银行", float("nan"), "软件服务", " null "],
     }])
 
-    assert rows[0]["所属同花顺行业"] == "金融-银行"
+    memberships = rows[0]["所属同花顺行业"]
+    assert memberships == "金融;银行;软件服务"
+    assert _dimension_values(memberships) == ["金融", "银行", "软件服务"]
 
 
 def test_overview_dimension_values_ignore_legacy_nan_group():

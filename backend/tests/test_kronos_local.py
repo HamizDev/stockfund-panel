@@ -1,6 +1,7 @@
 """Contract tests do not load CUDA, contact providers, or mutate live data."""
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -294,14 +295,20 @@ def test_request_is_bounded(values):
 def test_status_is_lazy_and_single_flight(tmp_path, monkeypatch):
     manager = service.JobManager(tmp_path)
     assert manager.status()['ready'] is False
-    for rel in ('.venv/Scripts/python.exe', 'runner.py', 'ready.json',
-                'models/base/model.safetensors', 'models/tokenizer/model.safetensors'):
+    python_path = '.venv/Scripts/python.exe' if os.name == 'nt' else '.venv/bin/python'
+    for rel in ('runner.py', 'ready.json', 'models/base/model.safetensors',
+                'models/tokenizer/model.safetensors'):
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
+    assert manager.status()['ready'] is False  # One required runtime file is still missing.
+    interpreter = tmp_path / python_path
+    interpreter.parent.mkdir(parents=True, exist_ok=True)
+    interpreter.touch()
     assert manager.status()['ready'] is True
     assert manager.status()['models'] == ['base']
     assert not (tmp_path / 'models' / 'small').exists()
+
     monkeypatch.setattr(service.threading.Thread, 'start', lambda _self: None)
     job = manager.start({'symbol': '515880.SH'}, None, None)
     assert job['request']['model'] == 'base'

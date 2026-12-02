@@ -11,14 +11,20 @@ _run_loop 并马上执行一次网络拉取 (启用后立即执行一次), 与�
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta
 from pathlib import Path
 
+import polars as pl
+import pytest
+
+from app.services import board_membership, strategy_cache
 from app.services.ext_data import ExtConfigStore
 from app.services.ext_presets import (
     _concept_preset,
     _industry_preset,
     ensure_builtin_presets,
 )
+from app.services.ext_pull import PullScheduler
 
 _PRESET_IDS = ("ext_gn_ths", "ext_hy_ths")
 
@@ -57,3 +63,74 @@ def test_ensure_builtin_presets_keeps_existing_user_config(tmp_path: Path) -> No
     refreshed = ExtConfigStore(tmp_path).get("ext_gn_ths")
     assert refreshed is not None and refreshed.pull is not None
     assert refreshed.pull.enabled is True, "已存在配置被静默改写, 违反「绝不覆盖」原则"
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_migrating_legacy_url_preserves_user_schedule(tmp_path, enabled):
+    await ensure_builtin_presets(tmp_path)
+    store = ExtConfigStore(tmp_path)
+    cfg = store.get("ext_gn_ths")
+    cfg.label = "概念归属"
+    cfg.pull.url = "https://shy313.com/api/plugins/market_flow/exports/ths-concepts"
+    cfg.pull.enabled = enabled
+    cfg.pull.schedule_minutes = 180
+    store.upsert(cfg)
+
+    await ensure_builtin_presets(tmp_path)
+    migrated = store.get(cfg.id)
+    assert migrated.pull.url == _concept_preset().pull.url
+    assert migrated.pull.enabled is enabled
+    assert migrated.pull.schedule_minutes == 180
+    assert migrated.label == cfg.label
+    config_file = tmp_path / "ext_data" / cfg.id / "config.json"
+    saved = config_file.read_bytes()
+    await ensure_builtin_presets(tmp_path)
+    assert config_file.read_bytes() == saved
+
+
+async def test_saved_schedule_fetches_membership_and_keeps_strategy_results(tmp_path, monkeypatch):
+    await ensure_builtin_presets(tmp_path)
+    store = ExtConfigStore(tmp_path)
+    cfg = store.get("ext_hy_ths")
+    cfg.pull.enabled = True
+    store.upsert(cfg)
+    strategy_cache.write_cache(tmp_path, "2026-01-05", {"sample": {"total": 1, "rows": []}})
+
+    finished = asyncio.Event()
+    upsert = ExtConfigStore.upsert
+
+    def observe_write(self, item, **kwargs):
+        upsert(self, item, **kwargs)
+        if item.pull and item.pull.last_status in {"success", "error"}:
+            finished.set()
+
+    def snapshot(kind, data_dir, *, refresh):
+        assert (kind, data_dir, refresh) == ("industry", tmp_path, True)
+        edited = store.get(cfg.id)
+        edited.label = "行业数据"
+        edited.pull.schedule_minutes = 180
+        upsert(store, edited, keep_strategy_cache=True)
+        return {"rows": [{"symbol": "600000.SH", "industries": ["金融", "银行"]}]}
+
+    monkeypatch.setattr(board_membership, "get_snapshot", snapshot)
+    monkeypatch.setattr(ExtConfigStore, "upsert", observe_write)
+    runner = PullScheduler()
+    runner.start(tmp_path)
+    try:
+        runner.refresh(tmp_path)
+        await asyncio.sleep(0)
+        assert set(runner._tasks) == {cfg.id}
+        await asyncio.wait_for(finished.wait(), timeout=10)
+        saved = store.get(cfg.id)
+        assert saved.pull.last_status == "success", saved.pull.last_message
+        assert saved.pull.last_rows == 1
+        assert saved.label == "行业数据"
+        assert saved.pull.schedule_minutes == 180
+        assert datetime.fromisoformat(saved.pull.next_run) - datetime.fromisoformat(saved.pull.last_run) == timedelta(hours=3)
+        rows = pl.read_parquet(tmp_path / "ext_data" / cfg.id / "part.parquet")
+        assert rows["所属同花顺行业"].to_list() == ["金融;银行"]
+        assert strategy_cache.read_cache(tmp_path)["results"]["sample"]["total"] == 1
+    finally:
+        tasks = tuple(runner._tasks.values())
+        runner.stop()
+        await asyncio.gather(*tasks, return_exceptions=True)
