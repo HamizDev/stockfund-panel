@@ -41,7 +41,7 @@ def test_price_breadth_and_ladder_do_not_change_with_depth_snapshot(tmp_path, mo
     })
     monkeypatch.setattr(ScreenerService, '_load_enriched_for_date', lambda *_: frame)
     monkeypatch.setattr(ScreenerService, 'load_prior_consecutive', lambda *_: pl.DataFrame({'symbol': ['600003.SH'], 'prev_consec': [1]}))
-    monkeypatch.setattr(overview, '_index_quotes', lambda *_: [])
+    monkeypatch.setattr(overview, '_index_quotes', lambda *_, **__: [])
     monkeypatch.setattr(overview, '_dimension_rank', lambda *_a, **_k: {'leading': [], 'lagging': []})
     monkeypatch.setattr(overview, '_em_industry_rank', lambda: {'leading': [], 'lagging': []})
     depth = SimpleNamespace(
