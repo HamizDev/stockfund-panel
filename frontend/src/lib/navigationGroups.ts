@@ -1,7 +1,7 @@
 export const NAVIGATION_GROUPS = [
   { id: 'overview', label: '总览行情', paths: ['/', '/indices', '/regime', '/limit-ladder', '/market'] },
   { id: 'market', label: '标的研究', paths: ['/concept-analysis', '/industry-analysis', '/stock-analysis', '/financials', '/markets/hk', '/markets/us'] },
-  { id: 'strategy', label: '选股策略', paths: ['/ai-screener', '/ai-fund-screener', '/screener', '/backtest', '/review', '/factors', '/signals'] },
+  { id: 'strategy', label: '选股策略', paths: ['/ai-screener', '/ai-fund-screener', '/screener', '/backtest', '/review', '/factors', '/signals', '/quant-lab'] },
   { id: 'holdings', label: '资产与模拟', paths: ['/watchlist', '/lots', '/fund', '/paper', '/crypto-paper', '/crypto-demo'] },
   { id: 'news', label: '资讯监控', paths: ['/news', '/monitor', '/abnormal'] },
   { id: 'tools', label: '数据与工具', paths: ['/data', '/research-tools', '/indicator-library'] },

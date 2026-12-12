@@ -104,7 +104,7 @@ const isIdempotentMethod = (method?: string) =>
   !method || method === 'GET' || method === 'HEAD'
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
-async function request<T>(path: string, init?: RequestOptions): Promise<T> {
+export async function request<T>(path: string, init?: RequestOptions): Promise<T> {
   const { quiet, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, ...fetchInit } = init ?? {}
   // 幂等 GET/HEAD: 网关瞬断时静默重试 (共 3 次尝试), 全部失败才弹 toast。
   const maxAttempts = isIdempotentMethod(fetchInit.method) ? 3 : 1

@@ -93,7 +93,7 @@ def _rows(frame: pl.DataFrame, symbol: str, field: str, limit: int) -> list[dict
 
 
 def _raw_daily(repo, symbol: str, asset_type: str, count: int, cutoff: date, *,
-               start_day: date | None = None) -> pl.DataFrame:
+               start_day: date | None = None, include_quote_ts: bool = False) -> pl.DataFrame:
     """Read only raw daily partitions; enriched prices have a different basis."""
     data_dir = getattr(getattr(repo, 'store', None), 'data_dir', None)
     if data_dir is None:
@@ -112,6 +112,8 @@ def _raw_daily(repo, symbol: str, asset_type: str, count: int, cutoff: date, *,
         return pl.DataFrame()
     schema = {'symbol': pl.String, 'date': pl.Date,
               **dict.fromkeys(('open', 'high', 'low', 'close', 'volume', 'amount'), pl.Float64)}
+    if include_quote_ts:
+        schema['quote_ts'] = pl.Int64
     lazy = pl.scan_parquet(sorted(files), hive_partitioning=False, schema=schema,
                            missing_columns='insert', extra_columns='ignore',
                            cast_options=pl.ScanCastOptions(integer_cast='allow-float'))

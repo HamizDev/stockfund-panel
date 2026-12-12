@@ -23,6 +23,7 @@ import { BUILTIN_COLUMNS } from '@/lib/watchlist-columns'
 import { toNavItems } from '@/lib/listNav'
 import { cnSignal } from '@/lib/signals'
 import { useCustomSignalNames } from '@/lib/useCustomSignalNames'
+import { usePaperInstrumentNames } from '@/lib/usePaperInstrumentNames'
 import { SignalPicker } from '@/components/screener/SignalPicker'
 import { startBacktest, stopBacktest, tryReconnect, useBacktestTask } from '@/lib/backtestTask'
 import { useDataStatus, useCapabilities } from '@/lib/useSharedQueries'
@@ -770,6 +771,7 @@ function StockPoolPicker({ value, onChange, assetType = 'stock' }: { value: stri
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(false)
   const [symbolNames, setSymbolNames] = useState<Record<string, string>>({})
+  const resolvedNames = usePaperInstrumentNames(symbols.filter(symbol => !symbolNames[symbol]?.trim())).data?.names
   const ref = useRef<HTMLDivElement>(null)
   const searchAssetTypes = assetType === 'etf' ? 'stock,etf' : 'stock'
   const search = useQuery({
@@ -919,15 +921,14 @@ function StockPoolPicker({ value, onChange, assetType = 'stock' }: { value: stri
         {symbols.length === 0 ? (
           <span className="text-[11px] text-muted">默认全市场回测，由基础过滤和策略条件筛选。</span>
         ) : symbols.map(symbol => {
-          const name = symbolNames[symbol]
+          const name = symbolNames[symbol]?.trim() || resolvedNames?.[symbol]?.trim()
           return (
-          <span key={symbol} className="inline-flex items-center gap-1 rounded-btn border border-accent/30 bg-accent/10 px-2 py-1 text-[10px] text-accent">
-            <span className="font-mono">{symbol}</span>
-            {name && <span className="max-w-[7rem] truncate text-accent/80">{name}</span>}
-            <button type="button" onClick={() => removeSymbol(symbol)} className="text-accent/70 hover:text-accent">
-              <X className="h-3 w-3" />
-            </button>
-          </span>
+            <span key={symbol} title={symbol} className="inline-flex items-center gap-1 rounded-btn border border-accent/30 bg-accent/10 px-2 py-1 text-[10px] text-accent">
+              <span className={name ? 'max-w-[7rem] truncate' : 'font-mono'}>{name || symbol}</span>
+              <button type="button" onClick={() => removeSymbol(symbol)} className="text-accent/70 hover:text-accent">
+                <X className="h-3 w-3" />
+              </button>
+            </span>
           )
         })}
       </div>
