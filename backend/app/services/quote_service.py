@@ -37,7 +37,7 @@ import polars as pl
 from app.market_time import CN_TZ, cn_now, cn_today
 from app.parquet import scan_daily_parquet
 from app.polars_guard import guarded_collect
-from app.services.index_const import CORE_INDEX_SYMBOLS
+from app.services.index_const import known_index_symbols, required_index_symbols
 from app.strategy.intraday_signals import IntradaySignalEvaluator
 from app.strategy.monitor import format_alert_quote
 
@@ -820,13 +820,8 @@ class QuoteService:
                     if callable(fetch_indices):
                         # 偏离值基准指数 (科创50/创业板综指等) 一并拉取, 供盘中
                         # attach_deviation_columns_today 实时外推; 展示层仍按核心
-                        # 四只过滤, 多拉的指数不进侧栏。
-                        from app.indicators.pipeline import BENCHMARK_INDEX_SYMBOLS
-                        wanted = sorted(
-                            set(CORE_INDEX_SYMBOLS)
-                            | BENCHMARK_INDEX_SYMBOLS
-                            | self._collect_monitor_index_symbols()
-                        )
+                        # 清单过滤, 多拉的指数不进侧栏。
+                        wanted = sorted(required_index_symbols() | self._collect_monitor_index_symbols())
                         try:
                             fetched_indices = fetch_indices(wanted)
                             if fetched_indices is None:
@@ -899,12 +894,8 @@ class QuoteService:
 
         try:
             from app.services import preferences
-            all_index_symbols = set(self._repo.get_index_symbol_set()) if self._repo else set()
-            core_index_symbols = set(CORE_INDEX_SYMBOLS)
-            all_index_symbols.update(core_index_symbols)
             # 指数监控规则标的并入显式拉取 (quotes.get 按码覆盖)
             monitor_index_symbols = self._collect_monitor_index_symbols()
-            all_index_symbols.update(monitor_index_symbols)
             all_etf_symbols = set()
             if self._repo:
                 etf_inst = self._repo.get_etf_instruments()
@@ -923,11 +914,7 @@ class QuoteService:
                 logger.info("拉取全市场行情 (universes=%s, SDK超时=30s×重试3)", universes)
                 resp.extend(tf.quotes.get_by_universes(universes=universes) or [])
                 logger.info("全市场行情拉取完成: %d 条 (%.2fs)", len(resp), time.perf_counter() - _u0)
-            # 指数: 固定核心四只 + 偏离值基准指数 + 监控规则标的, 按码显式拉取
-            from app.indicators.pipeline import BENCHMARK_INDEX_SYMBOLS
-            _core_syms = sorted(
-                core_index_symbols | BENCHMARK_INDEX_SYMBOLS | monitor_index_symbols
-            )
+            _core_syms = sorted(required_index_symbols() | monitor_index_symbols)
             if _core_syms:
                 _i0 = time.perf_counter()
                 resp.extend(tf.quotes.get(symbols=_core_syms) or [])
@@ -992,14 +979,12 @@ class QuoteService:
         返回竞价前旧价时把陈旧收盘价固化到当日分区。
         """
         from app.services import preferences
-        all_index_symbols = set(self._repo.get_index_symbol_set()) if self._repo else set()
-        core_index_symbols = set(CORE_INDEX_SYMBOLS)
-        all_index_symbols.update(core_index_symbols)
         all_etf_symbols = set()
         if self._repo:
             etf_inst = self._repo.get_etf_instruments()
             if not etf_inst.is_empty() and "symbol" in etf_inst.columns:
                 all_etf_symbols = set(etf_inst["symbol"].cast(pl.Utf8).to_list())
+        all_index_symbols = known_index_symbols(self._repo, etf_symbols=all_etf_symbols)
 
         if not records:
             logger.warning("行情数据为空")
@@ -1018,6 +1003,7 @@ class QuoteService:
             self._last_final_confirmed = confirmed_final
 
         index_records = [r for r in records if r.get("symbol") in all_index_symbols]
+        all_etf_symbols.difference_update(all_index_symbols)
         etf_records = [r for r in records if r.get("symbol") in all_etf_symbols]
         shortterm = getattr(self._app_state, "etf_shortterm_service", None) if self._app_state else None
         if shortterm:

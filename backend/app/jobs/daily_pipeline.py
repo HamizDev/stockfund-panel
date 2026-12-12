@@ -25,6 +25,7 @@ from app.indicators.pipeline import filter_halt_days, run_pipeline
 from app.market_time import cn_today
 from app.services import index_sync, instrument_sync, kline_sync
 from app.services import preferences as _prefs
+from app.services.index_const import known_index_symbols
 from app.tickflow.capabilities import Cap, CapabilitySet
 from app.tickflow.pools import DEMO_SYMBOLS, get_pool
 from app.tickflow.repository import KlineRepository
@@ -144,14 +145,17 @@ def _resolve_universe(capset: CapabilitySet, repo=None) -> list[str]:
     有 batch 能力 → 直接拉 CN_Equity_A universe
     其他用户 → 用 instruments parquet + watchlist 兜底
 
-    repo 传入时过滤自选兜底里的指数 symbol (指数日K走独立 kline_index_* 存储,
+    两种来源均过滤指数 symbol (指数日K走独立 kline_index_* 存储,
     进股票池会污染 kline_daily/kline_minute)。ETF 刻意保留 (既有行为)。
     """
+    index_symbols = known_index_symbols(repo)
     if capset.has(Cap.KLINE_DAILY_BATCH):
         try:
             all_a = get_pool("CN_Equity_A", refresh=True)
             if all_a:
-                return sorted(all_a)
+                stocks = set(all_a) - index_symbols
+                if stocks:
+                    return sorted(stocks)
         except Exception as e:  # noqa: BLE001
             logger.warning("CN_Equity_A pool unavailable, fallback: %s", e)
 
@@ -168,9 +172,7 @@ def _resolve_universe(capset: CapabilitySet, repo=None) -> list[str]:
             logger.warning("instruments supplement failed: %s", e)
     # 过滤自选兜底里的指数 symbol (指数日K走独立 kline_index_* 存储,
     # 进股票池会污染 kline_daily/kline_minute)。ETF 刻意保留 (既有行为)。
-    if repo is not None:
-        base -= set(repo.get_index_symbol_set())
-    return sorted(base)
+    return sorted(base - index_symbols)
 
 
 def run_instruments_sync(repo: KlineRepository) -> dict:
