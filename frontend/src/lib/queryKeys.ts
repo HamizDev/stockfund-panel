@@ -216,6 +216,8 @@ export const QK = {
 // 且在 monitor "重算" 窗口内读到空结果, 造成策略列表闪烁 (变 0 → 空失效 → 又出现)。
 
 export const RESEARCH_QUERY_KEYS = {
+  experiments: ['quant-lab', 'history'] as const,
+  experiment: (id: string) => ['quant-lab', 'experiment', id] as const,
   instrument: (market: string, query: string) => ['research-tools', 'instrument', market, query] as const,
   snapshot: (dataset: string, market: string, symbol: string) => ['research-tools', 'snapshot', dataset, market, symbol] as const,
   portfolio: (account: string) => ['research-tools', 'portfolio', account] as const,

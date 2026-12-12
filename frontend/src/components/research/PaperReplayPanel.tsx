@@ -21,7 +21,7 @@ export function PaperViewSwitch({ active, onChange }: {
   </div>
 }
 
-function EntryCard({ row, symbol }: { row: PaperReplayCase; symbol: string }) {
+function EntryCard({ row, symbol, label }: { row: PaperReplayCase; symbol: string; label: string }) {
   return <article className="min-w-0 rounded-card border border-border bg-surface p-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="text-base font-semibold text-foreground">¥{row.initial_cash.toLocaleString('zh-CN')} 建仓情景</h3>
@@ -29,7 +29,7 @@ function EntryCard({ row, symbol }: { row: PaperReplayCase; symbol: string }) {
     </div>
     <p className="mt-2 text-xs text-muted">原买点 {at(row.signal_at)} → 近似采样点 {at(row.sample_at)}</p>
     <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
-      <div><div className="text-xs text-muted">标的 / 研究持仓</div><div className="mt-1 font-mono">{symbol} · {row.qty.toLocaleString('zh-CN')} 份</div></div>
+      <div><div className="text-xs text-muted">标的 / 研究持仓</div><div className="mt-1 font-mono" title={symbol}>{label} · {row.qty.toLocaleString('zh-CN')} 份</div></div>
       <div><div className="text-xs text-muted">模拟买价 / 买入佣金</div><div className="mt-1 font-mono">¥{row.assumed_fill_price.toFixed(4)} / ¥{money(row.buy_fee)}</div></div>
       <div><div className="text-xs text-muted">收盘浮盈 · 含买入费用</div><div className={cn('mt-1 font-mono text-lg', priceColorClass(row.close_floating_pnl))}>¥{money(row.close_floating_pnl)}</div></div>
       <div><div className="text-xs text-muted">剩余虚拟现金</div><div className="mt-1 font-mono">¥{money(row.remaining_cash)}</div></div>
@@ -52,6 +52,7 @@ export function PaperReplayPanel() {
   if (!report) return <div className="rounded-card border border-border bg-surface p-5 text-sm text-muted" role="status">
     {errors.length ? '历史重放数据未通过校验，暂不展示交易结果。' : '暂无历史重放记录。导入独立回放结果后会在这里显示。'}
   </div>
+  const instrumentLabel = report.name?.trim() || report.symbol
   const budgets = [...new Set(report.alternatives.map(row => row.initial_cash))].sort((a, b) => a - b)
   const rows = report.alternatives.filter(row => budget === 'all' || row.initial_cash === Number(budget))
     .sort((a, b) => Date.parse(a.signal_at) - Date.parse(b.signal_at) || a.initial_cash - b.initial_cash)
@@ -72,7 +73,7 @@ export function PaperReplayPanel() {
       </select>
     </label>}
     <div><h3 className="mb-2 text-sm font-semibold">最早买点建仓后持有至收盘</h3>
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">{report.primary.map(row => <EntryCard key={row.initial_cash} row={row} symbol={report.symbol} />)}</div>
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">{report.primary.map(row => <EntryCard key={row.initial_cash} row={row} symbol={report.symbol} label={instrumentLabel} />)}</div>
     </div>
     <div className="rounded-card border border-border bg-surface">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-4">
@@ -88,7 +89,7 @@ export function PaperReplayPanel() {
         <thead className="text-muted"><tr>{['原买点', '近似采样点', '本金', '方向 / 标的', '数量', '模拟买价', '佣金', '收盘价', '收盘浮盈'].map(label => <th key={label} className="whitespace-nowrap px-3 py-3 font-medium">{label}</th>)}</tr></thead>
         <tbody>{rows.map(row => <tr key={`${row.initial_cash}-${row.signal_at}`} className="border-t border-border/60">
           <td className="px-3 py-3 font-mono">{at(row.signal_at)}</td><td className="px-3 py-3 font-mono">{at(row.sample_at)}</td>
-          <td className="px-3 py-3 font-mono">¥{row.initial_cash.toLocaleString('zh-CN')}</td><td className="whitespace-nowrap px-3 py-3">研究买入 · {report.symbol}</td>
+          <td className="px-3 py-3 font-mono">¥{row.initial_cash.toLocaleString('zh-CN')}</td><td className="whitespace-nowrap px-3 py-3" title={report.symbol}>研究买入 · {instrumentLabel}</td>
           <td className="px-3 py-3 font-mono">{row.qty.toLocaleString('zh-CN')}</td><td className="px-3 py-3 font-mono">{row.assumed_fill_price.toFixed(4)}</td>
           <td className="px-3 py-3 font-mono">{money(row.buy_fee)}</td><td className="px-3 py-3 font-mono">{row.close_price.toFixed(4)}</td>
           <td className={cn('px-3 py-3 font-mono', priceColorClass(row.close_floating_pnl))}>{money(row.close_floating_pnl)}</td>

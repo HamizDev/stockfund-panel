@@ -118,9 +118,11 @@ def test_benchmark_momentum_today_percent_not_treated_as_decimal(tmp_path) -> No
     assert abs(row["bench_mom3d"] - (15.0 * 0.9812 / 13 - 1)) < 1e-9
 
 
-def test_benchmark_momentum_today_excludes_today_rows(tmp_path) -> None:
+def test_benchmark_momentum_today_excludes_today_rows(tmp_path, monkeypatch) -> None:
     # 指数监控盘写入的今日行不能当昨收 (否则实时涨跌被重复叠加)
-    today = date.today()
+    # 固定到样例最后一天的次日，避免 UTC 主机日期与北京时间跨日。
+    today = _BENCH_DAYS[-1] + timedelta(days=1)
+    monkeypatch.setattr("app.indicators.pipeline.cn_today", lambda: today)
     rows = [("000001.SH", d, 10.0 + i) for i, d in enumerate(_BENCH_DAYS)]
     rows.append(("000001.SH", today, 99.0))  # 今日脏行
     _write_index_daily(tmp_path, rows)
