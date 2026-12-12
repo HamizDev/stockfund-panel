@@ -31,7 +31,7 @@ def availability() -> tuple[bool, str]:
     # A loader check must not start a gateway or contact market servers.
     try:
         gateway_url()
-        return True, "需单独启动ELTDX 3.2.2网关; 在线状态以试拉为准"
+        return True, "需单独启动ELTDX网关。在线状态以试拉为准"
     except EltdxGatewayError as exc:
         return False, str(exc)
 

@@ -20,6 +20,7 @@ PAGE_SIZE = 800
 TOTAL_TIMEOUT = 25.0
 INTRADAY_CHUNK_SIZE = 32
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+_SUPPORTED_GATEWAY_VERSIONS = ("3.2.2", "3.3.8")
 _SYMBOL = re.compile(r"^(\d{6})\.(SH|SZ|BJ)$")
 
 
@@ -121,13 +122,22 @@ class EltdxGatewayClient:
             raise EltdxGatewayError("ELTDX分钟查询超时, 未发布截断数据")
         return payload
 
+    def _minute_time_params(self, *, deadline: float) -> dict[str, str]:
+        health = self._request("GET", "/health", deadline=deadline)
+        version = health.get("version")
+        if (
+            health.get("ok") is not True or health.get("service") != "eltdx"
+            or version not in _SUPPORTED_GATEWAY_VERSIONS
+        ):
+            raise EltdxGatewayError("需要已启动的ELTDX 3.3.8或3.2.2本机网关")
+        # Keep native 1m labels. The newer SDK's "end" mode adds one minute to them.
+        return {"bar_time": "start"} if version == "3.3.8" else {}
+
     def fetch_minute(self, symbol: str, start_time, end_time) -> list[dict]:
         code, market, bare_code = wire_symbol(symbol)
         start, _ = time_window(start_time, end_time)
         deadline = time.monotonic() + TOTAL_TIMEOUT
-        health = self._request("GET", "/health", deadline=deadline)
-        if health.get("ok") is not True or health.get("service") != "eltdx" or health.get("version") != "3.2.2":
-            raise EltdxGatewayError("需要兼容且已启动的ELTDX 3.2.2本机网关")
+        time_params = self._minute_time_params(deadline=deadline)
         offset, records = 0, []
         count = 240 if start is None else PAGE_SIZE
         for page in range(MAX_PAGES):
@@ -135,7 +145,8 @@ class EltdxGatewayClient:
             payload = self._request("POST", "/rpc", deadline=deadline, body={
                 "id": request_id,
                 "method": "bars.get",
-                "params": {"code": code, "period": "1m", "start": offset, "count": count, "adjust": "none"},
+                "params": {"code": code, "period": "1m", "start": offset, "count": count,
+                           "adjust": "none", **time_params},
             })
             if payload.get("ok") is not True or payload.get("id") != request_id:
                 raise EltdxGatewayError("ELTDX分钟RPC失败或请求标识不匹配")
@@ -171,14 +182,12 @@ class EltdxGatewayClient:
             raise EltdxGatewayError("ELTDX分钟页数量须为1到800的整数")
         mapping = {wire_symbol(s)[0]: s for s in symbols}
         deadline = time.monotonic() + TOTAL_TIMEOUT
-        health = self._request("GET", "/health", deadline=deadline)
-        if health.get("ok") is not True or health.get("service") != "eltdx" or health.get("version") != "3.2.2":
-            raise EltdxGatewayError("需要兼容且已启动的ELTDX 3.2.2本机网关")
+        time_params = self._minute_time_params(deadline=deadline)
         request_id = uuid.uuid4().hex
         payload = self._request("POST", "/rpc", deadline=deadline, body={
             "id": request_id, "method": "bars.get",
             "params": {"code": list(mapping), "period": "1m", "start": 0,
-                       "count": count, "adjust": "none", "batch_size": 2},
+                       "count": count, "adjust": "none", "batch_size": 2, **time_params},
         })
         if payload.get("ok") is not True or payload.get("id") != request_id:
             raise EltdxGatewayError("ELTDX分钟RPC失败或请求标识不匹配")
