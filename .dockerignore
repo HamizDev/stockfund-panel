@@ -25,6 +25,8 @@ backend/app/static
 **/.mypy_cache
 **/.ruff_cache
 **/.venv
+**/.eltdx-venv
+**/.eltdx-gateway-venv
 **/venv
 
 # ===== IDE / 系统 =====

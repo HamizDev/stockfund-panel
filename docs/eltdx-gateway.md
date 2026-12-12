@@ -4,7 +4,7 @@
 
 ## 适用范围和许可
 
-- 供个人、非商业学习和研究使用。ELTDX 3.2.2 使用 [Research-Only License](https://github.com/electkismet/eltdx/blob/v3.2.2/LICENSE)，并非 MIT；限制包括商业、生产服务以及自动交易服务。请先阅读该许可，不要用此源连接真实自动交易、提供付费数据或生产行情服务。
+- 仅供个人、非商业学习和研究。请先阅读对应版本的 [3.3.8 许可](https://github.com/electkismet/eltdx/blob/v3.3.8/LICENSE) 或 [3.2.2 许可](https://github.com/electkismet/eltdx/blob/v3.2.2/LICENSE)。不要用此源连接真实自动交易、提供付费数据或生产行情服务。
 - 本连接器自身使用项目的 MIT 许可；该许可不会替代外部程序或数据的使用条件。
 - 接入思路参考用户提供的 [eltdx-tick-adapter](https://github.com/mynameisbreak/eltdx-tick-adapter)。其分钟请求没有处理原生每页最多 800 根的边界，因此本实现直接连接固定版本的 ELTDX `/rpc`，单独做有界分页和字段校验。
 
@@ -37,26 +37,38 @@ ELTDX 源没有 `get_intraday_latest` 增量端点，因此服务按修复轮采
 
 插件未能加载或注册时，框架仍按既有偏好回退规则处理，并可能使用 TickFlow。请先确认设置页显示该插件已适配、实际分钟源为 `eltdx_gateway`，再核对试拉结果；插件加载状态不能当成行情在线证明。
 
+## 版本与时间标签
+
+连接器接受 3.3.8 和 3.2.2。3.3.8 的单只、分页和批量请求显式传入 `bar_time="start"`，保留源记录的时间标签。完整交易日的 1 分钟数据从 09:31 到 11:30，下午从 13:01 到 15:00。3.2.2 仍使用原参数。其他版本在健康检查时被拒绝。
+
+在 Windows 上，项目启动器会优先选择 `.eltdx-gateway-venv`，找不到其中的 Python 时才尝试 `.eltdx-venv`。[竞价研究](free-auction.md) 仍使用独立的 3.2.2 环境。升级网关时请保留原环境。
+
 ## Windows 安装和启动
 
 在项目根目录，用已有 Python 创建独立环境，然后只安装已验证的版本：
 
 ```powershell
-python -m venv .eltdx-venv
-.\.eltdx-venv\Scripts\python.exe -m pip install --only-binary=:all: --index-url https://pypi.org/simple "eltdx[http]==3.2.2"
+python -m venv .eltdx-gateway-venv
+.\.eltdx-gateway-venv\Scripts\python.exe -m pip install --only-binary=:all: --index-url https://pypi.org/simple "eltdx[http]==3.3.8"
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-eltdx-gateway.ps1
 ```
 
-脚本只在 `127.0.0.1:3022` 启动独立进程。它不会停止占用端口的其他程序、修改系统代理或执行 WSL 命令。日志和启动器 PID 写入忽略于 Git 的 `local-runtime/eltdx/`；独立环境 `.eltdx-venv/` 也不会进入 Git。
+脚本只在 `127.0.0.1:3022` 启动独立进程。它不会停止占用端口的其他程序、修改系统代理或执行 WSL 命令。日志和启动器 PID 写入忽略于 Git 的 `local-runtime/eltdx/`。两个独立环境均已排除在 Git 和 Docker 上下文之外。
+
+旧启动器和手动启动的网关仍可能占用端口。同版本服务可复用，但无法据此确认已启用新的序列化和日志保护。迁移时请先通过原启动方式停止旧实例，再运行上面的脚本。版本不匹配时脚本会提示并退出。
+
+运行器对已转换的 `/rpc` 成功结果直接生成 JSON 响应，保留错误响应与 WebSocket 行为。标准输出和错误日志各保留当前文件和两个历史文件，每个文件最多 8 MiB。工作进程异常退出后依次等待 2、6、15 秒重试，稳定运行 15 分钟后重置重试次数。正常退出不会重启。
 
 `-ExecutionPolicy Bypass` 只作用于这个 PowerShell 进程，不更改系统脚本策略。脚本启动检查不代表行情服务器可达，启动后还应在页面试拉。
 
-Linux/macOS 也可使用独立 venv 启动上游命令：
+## Linux 和 macOS
+
+下面的上游命令直接启动网关，不加载项目运行器的序列化、日志轮转或重启保护。需要自行管理日志和进程。
 
 ```bash
-python3 -m venv .eltdx-venv
-.eltdx-venv/bin/python -m pip install --only-binary=:all: --index-url https://pypi.org/simple 'eltdx[http]==3.2.2'
-.eltdx-venv/bin/eltdx-http --host 127.0.0.1 --port 3022 --timeout 2 --pool-size 2 --server-count 2 --connections-per-server 1
+python3 -m venv .eltdx-gateway-venv
+.eltdx-gateway-venv/bin/python -m pip install --only-binary=:all: --index-url https://pypi.org/simple 'eltdx[http]==3.3.8'
+.eltdx-gateway-venv/bin/eltdx-http --host 127.0.0.1 --port 3022 --timeout 2 --pool-size 2 --server-count 2 --connections-per-server 1
 ```
 
 当前版本需要平台对应的可用 wheel；`--only-binary` 找不到时会停止，不自动改成源码编译。
@@ -73,5 +85,7 @@ python3 -m venv .eltdx-venv
 需要自选端口时，可给脚本 `-Port 3023`，同时在**后端启动进程**中设置 `STOCKFUND_ELTDX_GATEWAY_URL=http://127.0.0.1:3023`。仅允许无凭据、无路径参数的回环 URL；不用把这项个人设置提交到 Git。
 
 ## 关闭与回滚
+
+Windows 上可以先用 `.\scripts\start-eltdx-gateway.ps1 -Stop -WhatIf` 查看目标，再用 `.\scripts\start-eltdx-gateway.ps1 -Stop` 停止当前项目管理的网关。两个命令只匹配当前项目和指定端口的运行器，不会停止旧版或外部进程。若要回到 3.2.2，请确认原环境仍在，然后用 `.\scripts\start-eltdx-gateway.ps1 -GatewayVenv .eltdx-venv` 启动。
 
 将分钟源切回原选择，再停止自己启动的独立网关进程。不会删除任何原有分钟数据、财务表或因子。重启电脑后需再次启动网关；个人部署脚本可在确认为此源时调用上述启动脚本，但项目不会自动修改用户的启动方式或默认启用批量任务。
