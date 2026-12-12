@@ -17,3 +17,19 @@ CORE_INDEX_NAMES: dict[str, str] = {
 }
 
 CORE_INDEX_SYMBOLS: tuple[str, ...] = tuple(CORE_INDEX_NAMES.keys())
+
+
+def required_index_symbols() -> set[str]:
+    """维表未同步时也要让显式补拉与持久化分流覆盖同一组指数。"""
+    from app.indicators.pipeline import BENCHMARK_INDEX_SYMBOLS
+
+    return set(CORE_INDEX_SYMBOLS).union(BENCHMARK_INDEX_SYMBOLS)
+
+
+def known_index_symbols(repo) -> set[str]:
+    """按包含交易所的完整证券代码合并固定指数与本地指数维表。"""
+    symbols = required_index_symbols()
+    read_indices = getattr(repo, "get_index_symbol_set", None)
+    if read_indices is not None:
+        symbols.update(read_indices())
+    return symbols

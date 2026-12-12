@@ -23,6 +23,7 @@ from app.indicators.pipeline import filter_halt_days
 from app.market_time import CN_TZ, cn_now, cn_today
 from app.parquet import scan_daily_parquet
 from app.services import minute_adjust, preferences
+from app.services.index_const import known_index_symbols
 from app.tickflow.capabilities import Cap, CapabilitySet
 from app.tickflow.client import get_client
 from app.tickflow.rate_limits import chunked, resolve_limit, sleep_between_batches
@@ -589,9 +590,11 @@ def sync_daily_by_quotes(repo: KlineRepository) -> int:
         logger.warning("get_by_universes returned empty")
         return 0
 
+    index_symbols = known_index_symbols(repo)
     records = []
     for q in resp:
-        ext = q.get("ext") or {}
+        if q.get("symbol") in index_symbols:
+            continue
         records.append({
             "symbol": q.get("symbol"),
             "open": q.get("open"),
