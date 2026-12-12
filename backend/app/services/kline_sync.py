@@ -590,10 +590,12 @@ def sync_daily_by_quotes(repo: KlineRepository) -> int:
         logger.warning("get_by_universes returned empty")
         return 0
 
-    index_symbols = known_index_symbols(repo)
+    read_etfs = getattr(repo, "get_etf_symbol_set", None)
+    etf_symbols = read_etfs() if read_etfs else set()
+    index_symbols = known_index_symbols(repo, etf_symbols=etf_symbols)
     records = []
     for q in resp:
-        if q.get("symbol") in index_symbols:
+        if q.get("symbol") in index_symbols or q.get("symbol") in etf_symbols:
             continue
         records.append({
             "symbol": q.get("symbol"),

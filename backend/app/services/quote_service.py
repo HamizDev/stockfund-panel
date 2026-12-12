@@ -820,7 +820,7 @@ class QuoteService:
                     if callable(fetch_indices):
                         # 偏离值基准指数 (科创50/创业板综指等) 一并拉取, 供盘中
                         # attach_deviation_columns_today 实时外推; 展示层仍按核心
-                        # 四只过滤, 多拉的指数不进侧栏。
+                        # 清单过滤, 多拉的指数不进侧栏。
                         wanted = sorted(required_index_symbols() | self._collect_monitor_index_symbols())
                         try:
                             fetched_indices = fetch_indices(wanted)
@@ -979,12 +979,12 @@ class QuoteService:
         返回竞价前旧价时把陈旧收盘价固化到当日分区。
         """
         from app.services import preferences
-        all_index_symbols = known_index_symbols(self._repo)
         all_etf_symbols = set()
         if self._repo:
             etf_inst = self._repo.get_etf_instruments()
             if not etf_inst.is_empty() and "symbol" in etf_inst.columns:
                 all_etf_symbols = set(etf_inst["symbol"].cast(pl.Utf8).to_list())
+        all_index_symbols = known_index_symbols(self._repo, etf_symbols=all_etf_symbols)
 
         if not records:
             logger.warning("行情数据为空")

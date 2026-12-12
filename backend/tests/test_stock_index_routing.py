@@ -27,10 +27,13 @@ def quotes():
 
 
 @pytest.fixture
-def repo(tmp_path, monkeypatch):
+def repo(tmp_path):
     repository = KlineRepository(DataStore(tmp_path))
-    # Partial instrument metadata must not change how known benchmarks are routed.
-    monkeypatch.setattr(repository, "get_index_symbol_set", lambda: {"000905.SH"})
+    # Old installations stored ETF rows in the index table. The other benchmarks are missing.
+    repository.save_index_instruments(pl.DataFrame({
+        "symbol": ["000905.SH", "510300.SH"],
+        "asset_type": ["index", "etf"],
+    }))
     return repository
 
 
@@ -47,9 +50,13 @@ def test_split_snapshot_with_incomplete_metadata(repo, tmp_path, monkeypatch):
         enriched[asset_type] = set(df["symbol"])
 
     monkeypatch.setattr(service, "_flush_live_enriched", capture)
-    service._process_full_market_records(quotes(), t0=0.0, now_ts=0.0)
+    records = quotes()
+    records.append({**records[0], "symbol": "510300.SH"})
+    service._process_full_market_records(records, t0=0.0, now_ts=0.0)
     for asset, table, expected in [
-        ("stock", "kline_daily", {STOCK}), ("index", "kline_index_daily", INDICES)
+        ("stock", "kline_daily", {STOCK}),
+        ("etf", "kline_etf_daily", {"510300.SH"}),
+        ("index", "kline_index_daily", INDICES),
     ]:
         path = tmp_path / table / f"date={DAY}" / "part.parquet"
         assert set(pl.read_parquet(path)["symbol"]) == expected
@@ -58,6 +65,7 @@ def test_split_snapshot_with_incomplete_metadata(repo, tmp_path, monkeypatch):
 
 def test_stock_only_snapshot_excludes_indices_and_preserves_timestamp(repo, tmp_path, monkeypatch):
     response = quotes()
+    response.append({**response[0], "symbol": "510300.SH"})
     api = SimpleNamespace(get_by_universes=lambda universes: response)
     monkeypatch.setattr(client, "get_client", lambda: SimpleNamespace(quotes=api))
     monkeypatch.setattr(kline_sync, "cn_today", lambda: DAY)
@@ -72,7 +80,7 @@ def test_stock_only_snapshot_excludes_indices_and_preserves_timestamp(repo, tmp_
 def test_stock_universe_filters_benchmarks_even_if_metadata_incomplete(repo, tmp_path, monkeypatch, batch):
     monkeypatch.setattr(daily_pipeline, "settings", SimpleNamespace(data_dir=tmp_path))
     monkeypatch.setattr(daily_pipeline, "DEMO_SYMBOLS", ())
-    pool = [STOCK, "515880.SH", *INDICES]
+    pool = [STOCK, "510300.SH", "515880.SH", *INDICES]
     monkeypatch.setattr(daily_pipeline, "get_pool", lambda name, **kw: pool)
     capset = SimpleNamespace(has=lambda cap: batch)
-    assert daily_pipeline._resolve_universe(capset, repo) == [STOCK, "515880.SH"]
+    assert daily_pipeline._resolve_universe(capset, repo) == [STOCK, "510300.SH", "515880.SH"]
